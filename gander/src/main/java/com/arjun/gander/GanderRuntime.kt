@@ -30,15 +30,15 @@ object GanderRuntime {
      */
     fun warmUpWebView(context: Context) {
         if (isIsolatedProcess()) return
-        val appContext = context.applicationContext
-        val warmUpThread = Executor { r ->
-            Thread(r, "gander-webview-warmup").apply { isDaemon = true }.start()
-        }
-        val config = WebViewStartUpConfig.Builder(warmUpThread)
-            .setShouldRunUiThreadStartUpTasks(true)
-            .build()
-
         runCatching {
+            val appContext = context.applicationContext
+            val warmUpThread = Executor { r ->
+                Thread(r, "gander-webview-warmup").apply { isDaemon = true }.start()
+            }
+            val config = WebViewStartUpConfig.Builder(warmUpThread)
+                .setShouldRunUiThreadStartUpTasks(true)
+                .build()
+
             WebViewCompat.startUpWebView(
                 appContext,
                 config,

@@ -11,7 +11,13 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# WorkManager, App Startup, Lifecycle ViewModel
+# WorkManager, Room (AGP 9 R8 strict full mode), App Startup, Lifecycle ViewModel
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    <init>();
+}
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }

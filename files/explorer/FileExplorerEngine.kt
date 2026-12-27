@@ -731,7 +731,12 @@ object FileExplorerEngine {
      */
     suspend fun prewarmPersistentIndex(context: Context) {
         runCatching { discoverStorageVolumes(context) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) return
+        val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            true
+        }
+        if (!hasAllFiles) return
         val rootPath = primaryStorageRootPath()
         runCatching {
             syncRootIndex(context, rootPath, force = false)

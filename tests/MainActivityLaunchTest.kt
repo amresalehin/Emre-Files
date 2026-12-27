@@ -1,5 +1,7 @@
 package com.amresalehin.emrex
 
+import androidx.test.core.app.ApplicationProvider
+import com.arjun.gander.GanderRuntime
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,5 +23,11 @@ class MainActivityLaunchTest {
         val activity = controller.get()
         assertNotNull(activity)
         controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun deferredWebViewWarmUpDoesNotThrow() {
+        val context = ApplicationProvider.getApplicationContext<EmreApplication>()
+        GanderRuntime.warmUpWebView(context)
     }
 }

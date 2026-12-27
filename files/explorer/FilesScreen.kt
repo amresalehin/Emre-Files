@@ -361,6 +361,10 @@ fun FilesScreen(
                 }
                 FileExplorerToolsEngine.listInstalledApps(context, includeSystemApps = false)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep landing screen interactive if storage/index query fails on a fresh install.
         } finally {
             if (wasManualRefresh) {
                 isRefreshing = false
@@ -473,19 +477,25 @@ fun FilesScreen(
     // Refresh volumes, bookmarks, recent directories, and trash count
     LaunchedEffect(isVisible, refreshNonce, resumeTick) {
         if (!isVisible) return@LaunchedEffect
-        val (loadedVolumes, loadedBookmarks, trashed) = withContext(Dispatchers.IO) {
-            Triple(
-                FileExplorerEngine.discoverStorageVolumes(context),
-                FileExplorerEngine.loadCustomBookmarks(context),
-                FileExplorerToolsEngine.listTrash(context).size
-            )
-        }
-        storageVolumes = loadedVolumes
-        customBookmarks = loadedBookmarks
-        trashCount = trashed
-        if (loadedVolumes.isNotEmpty() && loadedVolumes.none { it.rootPath == activeVolumeRoot }) {
-            val fallback = loadedVolumes.first().rootPath
-            updateActiveTab { it.copy(volumeRoot = fallback, currentPath = fallback, isOnLanding = true) }
+        try {
+            val (loadedVolumes, loadedBookmarks, trashed) = withContext(Dispatchers.IO) {
+                Triple(
+                    FileExplorerEngine.discoverStorageVolumes(context),
+                    FileExplorerEngine.loadCustomBookmarks(context),
+                    FileExplorerToolsEngine.listTrash(context).size
+                )
+            }
+            storageVolumes = loadedVolumes
+            customBookmarks = loadedBookmarks
+            trashCount = trashed
+            if (loadedVolumes.isNotEmpty() && loadedVolumes.none { it.rootPath == activeVolumeRoot }) {
+                val fallback = loadedVolumes.first().rootPath
+                updateActiveTab { it.copy(volumeRoot = fallback, currentPath = fallback, isOnLanding = true) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep initial volume list if secondary storage or trash metadata fails on launch.
         }
     }
 

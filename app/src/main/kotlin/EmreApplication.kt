@@ -16,12 +16,14 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.amresalehin.emrex.core.storage.AppStorageCleanupManager
 import com.amresalehin.emrex.core.storage.OkHttpDownloader
+import android.util.Log
 import com.amresalehin.emrex.core.ui.UiResponsivenessCoordinator
-import com.amresalehin.emrex.core.media.SharedLibVlcEngine
 import com.amresalehin.emrex.files.explorer.FileExplorerEngine
 import com.amresalehin.emrex.files.explorer.FileExplorerThumbnailFetcher
 import com.amresalehin.emrex.files.explorer.FilePreviewKeyer
 import com.arjun.gander.GanderRuntime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +35,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 class EmreApplication : Application() {
 
     private val deferredWarmupsStarted = AtomicBoolean(false)
-    private val deferredStartupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val deferredStartupExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w("EmreApplication", "Deferred startup warmup failed: ${throwable.message}", throwable)
+    }
+    private val deferredStartupScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + deferredStartupExceptionHandler
+    )
 
     override fun attachBaseContext(base: Context) {
         if (GanderRuntime.isIsolatedProcess()) {
@@ -123,15 +130,21 @@ class EmreApplication : Application() {
             delay(350L)
             UiResponsivenessCoordinator.awaitUiIdle()
             launch {
-                FileExplorerEngine.prewarmPersistentIndex(this@EmreApplication)
+                try {
+                    FileExplorerEngine.prewarmPersistentIndex(this@EmreApplication)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w("EmreApplication", "Deferred index prewarm skipped: ${e.message}")
+                }
             }
             launch {
                 delay(500L)
                 UiResponsivenessCoordinator.awaitUiIdle()
-                AppStorageCleanupManager.pruneWebViewCachesIfOverBudget(this@EmreApplication)
-                SharedLibVlcEngine.warmUp(this@EmreApplication)
-                GanderRuntime.warmUpWebView(this@EmreApplication)
-                AppStorageCleanupManager.pruneCrashOrphanedTempFiles(this@EmreApplication)
+                runCatching { AppStorageCleanupManager.pruneWebViewCachesIfOverBudget(this@EmreApplication) }
+                // LibVLC initializes lazily on first video playback so native codec loading never runs at app launch.
+                runCatching { GanderRuntime.warmUpWebView(this@EmreApplication) }
+                runCatching { AppStorageCleanupManager.pruneCrashOrphanedTempFiles(this@EmreApplication) }
             }
         }
     }

@@ -193,7 +193,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     // LibVLC for universal codec/container/protocol playback and Media3 fallback.
     implementation("org.videolan.android:libvlc-all:3.7.8")
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
