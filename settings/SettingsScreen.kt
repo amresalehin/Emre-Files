@@ -1,34 +1,27 @@
 package com.amresalehin.emrex.settings
 
-import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import com.amresalehin.emrex.core.media.areAppNotificationsEnabled
-import com.amresalehin.emrex.core.media.hasAllFilesAccess
-import com.amresalehin.emrex.core.media.openNotificationSettings
-import com.amresalehin.emrex.core.media.requestAllFilesAccess
 import com.amresalehin.emrex.core.preferences.PreferencesRepository
 import com.amresalehin.emrex.core.ui.rememberGalleryFlingBehavior
 import kotlinx.coroutines.launch
@@ -48,20 +41,10 @@ fun SettingsScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { PreferencesRepository.getInstance(context) }
 
     var activeSubScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
-    var resumeTick by remember { mutableIntStateOf(0) }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     LaunchedEffect(activeSubScreen, isVisible) {
         onSubScreenVisibilityChanged(isVisible && activeSubScreen != null)
@@ -69,15 +52,6 @@ fun SettingsScreen(
 
     BackHandler(enabled = isVisible && activeSubScreen != null) {
         activeSubScreen = null
-    }
-
-    val allFilesGranted = remember(isVisible, resumeTick) { hasAllFilesAccess() }
-    val notificationsGranted = remember(isVisible, resumeTick) { areAppNotificationsEnabled(context) }
-
-    val notificationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        resumeTick++
     }
 
     when (activeSubScreen) {
@@ -110,72 +84,76 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-
-        item(key = "appearance") {
-            SettingsCard(title = "Appearance") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+            item(key = "appearance") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (key, label) ->
-                        val selected = currentTheme == key
-                        Surface(
-                            onClick = {
-                                onThemeChanged(key)
-                                scope.launch { preferences.setTheme(key) }
-                            },
-                            shape = CircleShape,
-                            color = if (selected) MaterialTheme.colorScheme.inverseSurface
-                            else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface
-                            else MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Theme",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            val themeOptions = listOf(
+                                Triple("system", "System theme", Icons.Filled.AutoAwesome to Icons.Outlined.AutoAwesome),
+                                Triple("light", "Light theme", Icons.Filled.LightMode to Icons.Outlined.LightMode),
+                                Triple("dark", "Dark theme", Icons.Filled.DarkMode to Icons.Outlined.DarkMode)
                             )
+                            themeOptions.forEach { (key, description, icons) ->
+                                val selected = currentTheme == key
+                                Surface(
+                                    onClick = {
+                                        onThemeChanged(key)
+                                        scope.launch { preferences.setTheme(key) }
+                                    },
+                                    shape = CircleShape,
+                                    color = if (selected) MaterialTheme.colorScheme.inverseSurface
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (selected) icons.first else icons.second,
+                                            contentDescription = description,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
 
-        item(key = "permissions") {
-            SettingsCard(title = "Permissions") {
-                SettingsActionRow(
-                    title = "All Files Access",
-                    status = if (allFilesGranted) "Granted" else "Required",
-                    onClick = { requestAllFilesAccess(context) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                SettingsActionRow(
-                    title = "Transfer Notifications",
-                    status = if (notificationsGranted) "Enabled" else "Disabled",
-                    onClick = {
-                        if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            openNotificationSettings(context)
-                        }
-                    }
-                )
-            }
-        }
-
-        item(key = "storage_and_about") {
-            SettingsCard(title = "App") {
-                SettingsNavRow(
+            item(key = "storage") {
+                SettingsNavCard(
                     title = "Storage & Cache",
                     onClick = { activeSubScreen = SettingsSubScreen.STORAGE }
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                SettingsNavRow(
+            }
+
+            item(key = "about") {
+                SettingsNavCard(
                     title = "About",
                     onClick = { activeSubScreen = SettingsSubScreen.ABOUT }
                 )
             }
-        }
         }
 
         // Floating Top Pill Header
@@ -207,19 +185,23 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(
+private fun SettingsNavCard(
     title: String,
-    content: @Composable ColumnScope.() -> Unit
+    onClick: () -> Unit
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = title,
@@ -227,68 +209,11 @@ private fun SettingsCard(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SettingsActionRow(
-    title: String,
-    status: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ) {
-            Text(
-                text = status,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-    }
-}
-
-@Composable
-private fun SettingsNavRow(
-    title: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
-        Icon(
-            imageVector = Icons.Filled.ChevronRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }

@@ -86,7 +86,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -302,17 +301,46 @@ fun FilesFloatingTopBar(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = if (canNavigateUp) onNavigateUp else onMenuClick,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag(if (canNavigateUp) "files_up_button" else "open_side_panel")
-                    ) {
-                        Icon(
-                            imageVector = if (canNavigateUp) Icons.Default.ArrowUpward else Icons.Outlined.Menu,
-                            contentDescription = if (canNavigateUp) "Up folder" else "Open navigation menu",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                    if (canNavigateUp) {
+                        IconButton(
+                            onClick = onNavigateUp,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("files_up_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = "Up folder",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onOpenTabs,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("files_tabs_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .border(
+                                        BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurface),
+                                        RoundedCornerShape(5.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (tabCount > 99) "99+" else tabCount.toString(),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = if (tabCount > 99) 8.sp else 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -367,31 +395,33 @@ fun FilesFloatingTopBar(
                         )
                     }
 
-                    // Browser-style tab switcher button: rounded outlined tile with tab count inside
-                    IconButton(
-                        onClick = onOpenTabs,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("files_tabs_button")
-                    ) {
-                        Box(
+                    // Keep tab switcher accessible on the right while browsing inside folders (left slot shows Up arrow)
+                    if (canNavigateUp) {
+                        IconButton(
+                            onClick = onOpenTabs,
                             modifier = Modifier
-                                .size(22.dp)
-                                .border(
-                                    BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurface),
-                                    RoundedCornerShape(5.dp)
-                                ),
-                            contentAlignment = Alignment.Center
+                                .size(36.dp)
+                                .testTag("files_tabs_button")
                         ) {
-                            Text(
-                                text = if (tabCount > 99) "99+" else tabCount.toString(),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = if (tabCount > 99) 8.sp else 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                maxLines = 1
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .border(
+                                        BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurface),
+                                        RoundedCornerShape(5.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (tabCount > 99) "99+" else tabCount.toString(),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = if (tabCount > 99) 8.sp else 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 

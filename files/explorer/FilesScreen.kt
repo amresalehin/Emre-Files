@@ -2737,12 +2737,6 @@ private fun FilesRootDashboard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardArrowRight,
-                                    contentDescription = "Open ${vol.name}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
                             }
                             LinearProgressIndicator(
                                 progress = { vol.usedFraction },
@@ -2900,25 +2894,6 @@ private fun FilesRootDashboard(
             }
         }
 
-        // Power Tools grouped by purpose below Categories
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "Tools",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
-            FilesQuickToolsRow(
-                onOpenScanTool = onOpenScanTool,
-                onOpenAppManager = onOpenAppManager,
-                onOpenTree = onOpenTree,
-                onOpenConvertTool = onOpenConvertTool
-            )
-        }
     }
 }
 
