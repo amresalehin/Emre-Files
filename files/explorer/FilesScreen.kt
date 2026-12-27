@@ -1107,9 +1107,10 @@ fun FilesScreen(
         }
     }
 
-    val isCurrentBookmarked = remember(currentPath, customBookmarks) {
-        customBookmarks.any { it.path == currentPath }
+    val pinnedPaths = remember(customBookmarks) {
+        customBookmarks.mapTo(HashSet()) { it.path }
     }
+    val isCurrentBookmarked = currentPath in pinnedPaths
 
     Box(
         modifier = Modifier
@@ -1577,7 +1578,18 @@ fun FilesScreen(
                                     trashCount = trashCount,
                                     onSelectVolume = { vol -> navigateToPath(vol.rootPath, vol.rootPath) },
                                     onSelectCategory = { cat -> updateActiveTab { it.copy(activeCategory = cat) } },
-                                    onSelectBookmark = { bm -> navigateToPath(bm.path) },
+                                    onSelectBookmark = { bm ->
+                                        if (bm.isDirectory) {
+                                            navigateToPath(bm.path)
+                                        } else {
+                                            val file = File(bm.path)
+                                            if (file.exists()) {
+                                                openEntry(FileExplorerEngine.toFileEntry(file))
+                                            } else {
+                                                onShowMessage("Pinned file no longer exists")
+                                            }
+                                        }
+                                    },
                                     onOpenScanTool = { mode ->
                                         activeScanMode = mode
                                         activeToolScreen = FileExplorerToolScreen.DUPLICATES
@@ -1645,6 +1657,7 @@ fun FilesScreen(
                                         FileListRow(
                                             entry = entry,
                                             selected = entry.path in selectedPaths,
+                                            isBookmarked = entry.path in pinnedPaths,
                                             selectionMode = isSelectionMode,
                                             showParentPath = (isSearchActive || activeCategory != null) && groupBy != FileGroupBy.FOLDER,
                                             compact = isCompact,
@@ -1725,6 +1738,7 @@ fun FilesScreen(
                                             entry = entry,
                                             gridColumns = effectiveColumns,
                                             selected = entry.path in selectedPaths,
+                                            isBookmarked = entry.path in pinnedPaths,
                                             selectionMode = isSelectionMode,
                                             folderSizeBytes = folderSizesMap[entry.path],
                                             onClick = {
@@ -2797,43 +2811,6 @@ private fun FilesRootDashboard(
             }
         }
 
-        // User-pinned custom bookmarks right below Storage for instant access
-        if (customBookmarks.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Pinned",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-                customBookmarks.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowItems.forEach { bm ->
-                            CollectionTile(
-                                title = bm.label,
-                                count = "Pinned folder",
-                                icon = Icons.Outlined.Star,
-                                iconTint = MaterialTheme.colorScheme.onSurface,
-                                iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                onClick = { onSelectBookmark(bm) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-
         // Smart Categories as 2-column Tiles matching AlbumsScreen's CollectionTile design
         val categories = remember {
             listOf(
@@ -2894,6 +2871,43 @@ private fun FilesRootDashboard(
             }
         }
 
+        // User-pinned custom bookmarks below Categories for quick access
+        if (customBookmarks.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Pinned",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                customBookmarks.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowItems.forEach { bm ->
+                            CollectionTile(
+                                title = bm.label,
+                                count = if (bm.isDirectory) "Pinned folder" else "Pinned file",
+                                icon = if (bm.isDirectory) Icons.Outlined.Star else Icons.Outlined.Description,
+                                iconTint = MaterialTheme.colorScheme.onSurface,
+                                iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = { onSelectBookmark(bm) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
     }
 }
 
@@ -2901,6 +2915,7 @@ private fun FilesRootDashboard(
 private fun FileItemOptionsMenu(
     entry: FileEntry,
     expanded: Boolean,
+    isBookmarked: Boolean = false,
     onDismiss: () -> Unit,
     onAction: (SingleFileAction) -> Unit
 ) {
@@ -3005,13 +3020,17 @@ private fun FileItemOptionsMenu(
                     leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.SHARE) }
                 )
-            } else {
-                DropdownMenuItem(
-                    text = { Text("Pin / Unpin folder") },
-                    leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
-                    onClick = { onDismiss(); onAction(SingleFileAction.BOOKMARK) }
-                )
             }
+            DropdownMenuItem(
+                text = { Text(if (isBookmarked) "Unpin" else "Pin") },
+                leadingIcon = {
+                    Icon(
+                        if (isBookmarked) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd,
+                        contentDescription = null
+                    )
+                },
+                onClick = { onDismiss(); onAction(SingleFileAction.BOOKMARK) }
+            )
             DropdownMenuItem(
                 text = { Text("Properties & Hashes") },
                 leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
@@ -3036,6 +3055,7 @@ private val fileRowDateFormatter = ThreadLocal.withInitial {
 private fun FileListRow(
     entry: FileEntry,
     selected: Boolean,
+    isBookmarked: Boolean = false,
     selectionMode: Boolean,
     showParentPath: Boolean,
     compact: Boolean = false,
@@ -3204,6 +3224,7 @@ private fun FileListRow(
                         FileItemOptionsMenu(
                             entry = entry,
                             expanded = true,
+                            isBookmarked = isBookmarked,
                             onDismiss = { menuExpanded = false },
                             onAction = onAction
                         )
@@ -3220,6 +3241,7 @@ private fun FileGridCard(
     entry: FileEntry,
     gridColumns: Int,
     selected: Boolean,
+    isBookmarked: Boolean = false,
     selectionMode: Boolean,
     folderSizeBytes: Long? = null,
     onClick: () -> Unit,
@@ -3329,6 +3351,7 @@ private fun FileGridCard(
                             FileItemOptionsMenu(
                                 entry = entry,
                                 expanded = true,
+                                isBookmarked = isBookmarked,
                                 onDismiss = { menuExpanded = false },
                                 onAction = onAction
                             )

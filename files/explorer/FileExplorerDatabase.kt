@@ -1804,8 +1804,15 @@ class FileExplorerDatabase(context: Context) :
                 val path = cursor.getString(0)
                 val label = cursor.getString(1)
                 val file = File(path)
-                if (file.exists() && file.isDirectory) {
-                    list.add(QuickBookmark(label = label.ifBlank { file.name.ifBlank { path } }, path = path, isCustom = true))
+                if (file.exists()) {
+                    list.add(
+                        QuickBookmark(
+                            label = label.ifBlank { file.name.ifBlank { path } },
+                            path = path,
+                            isCustom = true,
+                            isDirectory = file.isDirectory
+                        )
+                    )
                 }
             }
             list
