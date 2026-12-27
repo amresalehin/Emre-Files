@@ -1,0 +1,687 @@
+package com.amresalehin.emrex.files.explorer
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Audiotrack
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.amresalehin.emrex.core.catalog.MediaItem
+import com.amresalehin.emrex.core.media.PlaybackSourceResolver
+import com.amresalehin.emrex.core.media.SharedLibVlcEngine
+import com.amresalehin.emrex.core.media.formatBytes
+import kotlinx.coroutines.delay
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.File
+import java.util.Locale
+
+data class QuickMediaViewerRequest(
+    val initialItem: MediaItem,
+    val items: List<MediaItem>
+)
+
+private enum class VideoPlaybackEngine(val label: String) {
+    EXO("Exo"),
+    LIBVLC("VLC")
+}
+
+/**
+ * Monochrome omni media viewer for images and videos opened from File Explorer or Rclone.
+ * Supports pinch-to-zoom images, horizontal paging, and dual-engine video playback:
+ * Media3 ExoPlayer with automatic + 1-tap manual LibVLC fallback for MKV, AVI, FLV,
+ * DTS/AC3 audio, subtitles, and RTSP/SMB/Rclone streams.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun QuickMediaViewerScreen(
+    request: QuickMediaViewerRequest,
+    onBack: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val items = remember(request) {
+        if (request.items.isNotEmpty()) request.items else listOf(request.initialItem)
+    }
+    val initialIndex = remember(request, items) {
+        items.indexOfFirst { it.uri == request.initialItem.uri }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
+    val currentItem = items.getOrElse(pagerState.currentPage) { request.initialItem }
+    var showChrome by remember { mutableStateOf(true) }
+
+    // Per-URI engine selection (auto-selects LibVLC for non-Media3 protocols, or after fallback)
+    val engineOverrides = remember { mutableStateMapOf<String, VideoPlaybackEngine>() }
+    val currentEngine = engineOverrides[currentItem.uri] ?: if (
+        currentItem.isVideo && PlaybackSourceResolver.prefersLibVlc(currentItem.uri)
+    ) {
+        VideoPlaybackEngine.LIBVLC
+    } else {
+        VideoPlaybackEngine.EXO
+    }
+
+    BackHandler(onBack = onBack)
+
+    fun resolveShareUri(item: MediaItem): Uri? {
+        val raw = item.uri
+        if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("content://")) {
+            return runCatching { Uri.parse(raw) }.getOrNull()
+        }
+        val path = if (raw.startsWith("file://")) runCatching { Uri.parse(raw).path }.getOrNull() else raw
+        val file = path?.let(::File) ?: return null
+        if (!file.exists()) return null
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+    }
+
+    val pillColor = Color(0xE0181818)
+    val pillBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            beyondViewportPageCount = 1
+        ) { page ->
+            val item = items[page]
+            val isCurrentPage = pagerState.currentPage == page
+            val pageEngine = engineOverrides[item.uri] ?: if (
+                item.isVideo && PlaybackSourceResolver.prefersLibVlc(item.uri)
+            ) {
+                VideoPlaybackEngine.LIBVLC
+            } else {
+                VideoPlaybackEngine.EXO
+            }
+
+            if (item.isVideo) {
+                if (pageEngine == VideoPlaybackEngine.LIBVLC) {
+                    QuickLibVlcVideoPage(
+                        item = item,
+                        isActive = isCurrentPage,
+                        showChrome = showChrome,
+                        onToggleChrome = { showChrome = !showChrome },
+                        onShowMessage = onShowMessage
+                    )
+                } else {
+                    QuickExoVideoPage(
+                        item = item,
+                        isActive = isCurrentPage,
+                        onFallbackToLibVlc = {
+                            engineOverrides[item.uri] = VideoPlaybackEngine.LIBVLC
+                            onShowMessage("Switched to LibVLC engine")
+                        }
+                    )
+                }
+            } else {
+                QuickImagePage(
+                    item = item,
+                    onToggleChrome = { showChrome = !showChrome }
+                )
+            }
+        }
+
+        // Floating Top Pill Header
+        if (showChrome) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = onBack,
+                    shape = CircleShape,
+                    color = pillColor,
+                    contentColor = Color.White,
+                    border = pillBorder,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = pillColor,
+                    contentColor = Color.White,
+                    border = pillBorder,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = currentItem.name.ifBlank { "Media" },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val meta = buildList {
+                            if (items.size > 1) add("${pagerState.currentPage + 1} / ${items.size}")
+                            if (currentItem.sizeBytes > 0L) add(formatBytes(currentItem.sizeBytes))
+                        }.joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.7f),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (currentItem.isVideo) {
+                    Surface(
+                        onClick = {
+                            val next = if (currentEngine == VideoPlaybackEngine.LIBVLC) {
+                                VideoPlaybackEngine.EXO
+                            } else {
+                                VideoPlaybackEngine.LIBVLC
+                            }
+                            engineOverrides[currentItem.uri] = next
+                            onShowMessage("Playback engine: ${next.label}")
+                        },
+                        shape = CircleShape,
+                        color = if (currentEngine == VideoPlaybackEngine.LIBVLC) Color.White else pillColor,
+                        contentColor = if (currentEngine == VideoPlaybackEngine.LIBVLC) Color.Black else Color.White,
+                        border = pillBorder
+                    ) {
+                        Text(
+                            text = currentEngine.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        val shareUri = resolveShareUri(currentItem)
+                        if (shareUri == null) {
+                            onShowMessage("Unable to share this file")
+                        } else {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = if (currentItem.isVideo) "video/*" else "image/*"
+                                putExtra(Intent.EXTRA_STREAM, shareUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(intent, "Share"))
+                            }.onFailure {
+                                onShowMessage("No app available to share")
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = pillColor,
+                    contentColor = Color.White,
+                    border = pillBorder,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "Share",
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        val openUri = resolveShareUri(currentItem)
+                        if (openUri == null) {
+                            onShowMessage("Unable to open externally")
+                        } else {
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(openUri, if (currentItem.isVideo) "video/*" else "image/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(intent)
+                            }.onFailure {
+                                onShowMessage("No external viewer installed")
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = pillColor,
+                    contentColor = Color.White,
+                    border = pillBorder,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open externally",
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickImagePage(
+    item: MediaItem,
+    onToggleChrome: () -> Unit
+) {
+    val context = LocalContext.current
+    var scale by remember(item.uri) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.uri) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.uri) { mutableFloatStateOf(0f) }
+
+    val modelData = remember(item.uri) {
+        if (item.uri.startsWith("/")) File(item.uri) else item.uri
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(item.uri) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(item.uri) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    scale = newScale
+                    if (newScale > 1.01f) {
+                        offsetX += pan.x
+                        offsetY += pan.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(modelData)
+                .crossfade(true)
+                .build(),
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offsetX,
+                    translationY = offsetY
+                )
+        )
+    }
+}
+
+@Composable
+private fun QuickExoVideoPage(
+    item: MediaItem,
+    isActive: Boolean,
+    onFallbackToLibVlc: () -> Unit
+) {
+    val context = LocalContext.current
+    val player = remember(item.uri) {
+        ExoPlayer.Builder(context).build().apply {
+            val uri = if (item.uri.startsWith("/")) Uri.fromFile(File(item.uri)) else Uri.parse(item.uri)
+            setMediaItem(ExoMediaItem.fromUri(uri))
+            prepare()
+        }
+    }
+
+    DisposableEffect(player, item.uri) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (PlaybackSourceResolver.shouldAttemptLibVlcFallback(error.errorCode, item.uri)) {
+                    onFallbackToLibVlc()
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    LaunchedEffect(player, isActive) {
+        player.playWhenReady = isActive
+        if (!isActive) player.pause()
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+            }
+        },
+        update = { view ->
+            if (view.player !== player) {
+                view.player = player
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun QuickLibVlcVideoPage(
+    item: MediaItem,
+    isActive: Boolean,
+    showChrome: Boolean,
+    onToggleChrome: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val libVlc = remember(context) { SharedLibVlcEngine.getOrNull(context) }
+    if (libVlc == null) {
+        LaunchedEffect(item.uri) {
+            onShowMessage("LibVLC unavailable on this device; using ExoPlayer")
+        }
+        QuickExoVideoPage(
+            item = item,
+            isActive = isActive,
+            onFallbackToLibVlc = {}
+        )
+        return
+    }
+    val vlcPlayer = remember(item.uri, libVlc) {
+        VlcMediaPlayer(libVlc)
+    }
+
+    var isPlaying by remember(item.uri) { mutableStateOf(false) }
+    var positionMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var durationMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var speed by remember(item.uri) { mutableFloatStateOf(1.0f) }
+
+    DisposableEffect(vlcPlayer, item.uri) {
+        val raw = item.uri
+        val media = if (raw.startsWith("/")) {
+            Media(libVlc, raw)
+        } else if (raw.startsWith("file://")) {
+            Media(libVlc, Uri.parse(raw).path ?: raw)
+        } else {
+            Media(libVlc, Uri.parse(raw))
+        }
+        val cachingMs = if (PlaybackSourceResolver.isLocalMediaUri(raw)) {
+            SharedLibVlcEngine.LOCAL_FILE_CACHING_MS
+        } else {
+            SharedLibVlcEngine.NETWORK_CACHING_MS
+        }
+        media.setHWDecoderEnabled(true, false)
+        media.addOption(":network-caching=$cachingMs")
+        media.addOption(":file-caching=${SharedLibVlcEngine.LOCAL_FILE_CACHING_MS}")
+        vlcPlayer.media = media
+        media.release()
+
+        onDispose {
+            runCatching { vlcPlayer.stop() }
+            runCatching { vlcPlayer.detachViews() }
+            runCatching { vlcPlayer.release() }
+        }
+    }
+
+    LaunchedEffect(vlcPlayer, isActive) {
+        if (isActive) {
+            runCatching { vlcPlayer.play() }
+        } else {
+            runCatching { if (vlcPlayer.isPlaying) vlcPlayer.pause() }
+        }
+    }
+
+    LaunchedEffect(vlcPlayer, isActive) {
+        while (isActive) {
+            isPlaying = runCatching { vlcPlayer.isPlaying }.getOrDefault(false)
+            positionMs = runCatching { vlcPlayer.time.coerceAtLeast(0L) }.getOrDefault(0L)
+            durationMs = runCatching { vlcPlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
+            delay(250L)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onToggleChrome)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                VLCVideoLayout(ctx).also { layout ->
+                    vlcPlayer.attachViews(layout, null, true, false)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (showChrome) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xE0181818),
+                contentColor = Color.White,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                    Slider(
+                        value = fraction,
+                        onValueChange = { target ->
+                            if (durationMs > 0L) {
+                                val nextMs = (target * durationMs).toLong()
+                                positionMs = nextMs
+                                runCatching { vlcPlayer.time = nextMs }
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    runCatching {
+                                        if (vlcPlayer.isPlaying) {
+                                            vlcPlayer.pause()
+                                            isPlaying = false
+                                        } else {
+                                            vlcPlayer.play()
+                                            isPlaying = true
+                                        }
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color.White,
+                                contentColor = Color.Black,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "${formatVlcTime(positionMs)} / ${formatVlcTime(durationMs)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    val tracks = runCatching { vlcPlayer.audioTracks?.toList().orEmpty() }.getOrDefault(emptyList())
+                                    if (tracks.isEmpty()) {
+                                        onShowMessage("No alternate audio tracks")
+                                    } else {
+                                        val cur = runCatching { vlcPlayer.audioTrack }.getOrDefault(-1)
+                                        val idx = tracks.indexOfFirst { it.id == cur }
+                                        val next = tracks[(idx + 1) % tracks.size]
+                                        runCatching { vlcPlayer.audioTrack = next.id }
+                                        onShowMessage("Audio: ${next.name}")
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.Audiotrack, contentDescription = "Audio track", modifier = Modifier.size(17.dp))
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    val tracks = runCatching { vlcPlayer.spuTracks?.toList().orEmpty() }.getOrDefault(emptyList())
+                                    if (tracks.isEmpty()) {
+                                        onShowMessage("No subtitle tracks")
+                                    } else {
+                                        val cur = runCatching { vlcPlayer.spuTrack }.getOrDefault(-1)
+                                        val idx = tracks.indexOfFirst { it.id == cur }
+                                        val next = tracks[(idx + 1) % tracks.size]
+                                        runCatching { vlcPlayer.spuTrack = next.id }
+                                        onShowMessage("Subtitles: ${next.name}")
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White
+                            ) {
+                                Text(
+                                    text = "CC",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+
+                            Surface(
+                                onClick = {
+                                    val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                                    val next = speeds[(speeds.indexOf(speed) + 1) % speeds.size]
+                                    speed = next
+                                    runCatching { vlcPlayer.rate = next }
+                                },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White
+                            ) {
+                                Text(
+                                    text = "${speed}x",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatVlcTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
