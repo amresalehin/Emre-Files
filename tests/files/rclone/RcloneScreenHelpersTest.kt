@@ -40,11 +40,11 @@ class RcloneScreenHelpersTest {
     @Test
     fun canLoadRemotePreview_respectsServerAvailabilityDirAndSizeLimits() {
         val server = RcloneServeInstance(id = "1", remoteName = "gdrive", addr = "127.0.0.1:8080")
-        val smallImage = sampleEntry("pic.jpg", size = 5L * 1024 * 1024, mimeType = "image/jpeg")
-        val hugeImage = sampleEntry("raw.png", size = 30L * 1024 * 1024, mimeType = "image/png")
+        val smallImage = sampleEntry("pic.jpg", size = 30L * 1024 * 1024, mimeType = "image/jpeg")
+        val hugeImage = sampleEntry("raw.png", size = 105L * 1024 * 1024, mimeType = "image/png")
         val unknownSizeImage = sampleEntry("stream.webp", size = 0L, mimeType = "image/webp")
-        val video = sampleEntry("clip.mp4", size = 200L * 1024 * 1024, mimeType = "video/mp4")
-        val hugeVideo = sampleEntry("movie.mkv", size = 600L * 1024 * 1024, mimeType = "video/x-matroska")
+        val video = sampleEntry("clip.mp4", size = 600L * 1024 * 1024, mimeType = "video/mp4")
+        val hugeVideo = sampleEntry("movie.mkv", size = 5L * 1024 * 1024 * 1024, mimeType = "video/x-matroska")
         val folder = sampleEntry("Photos", isDir = true, size = 0L)
         val doc = sampleEntry("notes.pdf", size = 1024L, mimeType = "application/pdf")
 

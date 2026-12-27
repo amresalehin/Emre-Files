@@ -1194,7 +1194,7 @@ fun FilesScreen(
                                 isAdded to list
                             }
                             customBookmarks = updatedBookmarks
-                            onShowMessage(if (added) "Pinned folder to bookmarks" else "Removed from bookmarks")
+                            onShowMessage(if (added) "Pinned folder" else "Unpinned folder")
                         }
                     }
                 },
@@ -1526,7 +1526,7 @@ fun FilesScreen(
                                     FileExplorerEngine.loadCustomBookmarks(context)
                                 }
                                 customBookmarks = updatedBookmarks
-                                onShowMessage(if (added) "Pinned \"${entry.name}\"" else "Removed bookmark")
+                                onShowMessage(if (added) "Pinned \"${entry.name}\"" else "Unpinned \"${entry.name}\"")
                             }
                         },
                         onMessage = onShowMessage,
@@ -2893,7 +2893,7 @@ private fun FilesRootDashboard(
                             CollectionTile(
                                 title = bm.label,
                                 count = if (bm.isDirectory) "Pinned folder" else "Pinned file",
-                                icon = if (bm.isDirectory) Icons.Outlined.Star else Icons.Outlined.Description,
+                                icon = if (bm.isDirectory) Icons.Outlined.Star else resolveFileTypeIcon(name = bm.label, isDir = false),
                                 iconTint = MaterialTheme.colorScheme.onSurface,
                                 iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 onClick = { onSelectBookmark(bm) },
@@ -2936,7 +2936,12 @@ private fun FileItemOptionsMenu(
     ) {
         DropdownMenuItem(
             text = { Text("Open") },
-            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+            leadingIcon = {
+                Icon(
+                    if (entry.isDirectory) Icons.Default.FolderOpen else Icons.Outlined.Visibility,
+                    contentDescription = null
+                )
+            },
             onClick = { onDismiss(); onAction(SingleFileAction.OPEN) }
         )
         if (entry.isDirectory) {

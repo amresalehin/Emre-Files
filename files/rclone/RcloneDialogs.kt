@@ -119,9 +119,14 @@ internal fun RcloneEntryPropertiesSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
             if (!entry.isDir) {
+                val isPlayableStream = entry.isVideo || entry.isAudio
                 RcloneSheetActionRow(
-                    label = if (entry.isStreamableMedia) "Stream in viewer" else "Open directly",
-                    icon = if (entry.isStreamableMedia) Icons.Default.PlayCircle else Icons.Outlined.Visibility
+                    label = when {
+                        isPlayableStream -> "Stream in viewer"
+                        entry.isImage -> "View image"
+                        else -> "Open directly"
+                    },
+                    icon = if (isPlayableStream) Icons.Default.PlayCircle else Icons.Outlined.Visibility
                 ) {
                     onDismiss()
                     onOpen(false)

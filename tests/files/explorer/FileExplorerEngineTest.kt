@@ -413,11 +413,11 @@ class FileExplorerEngineTest {
     }
 
     @Test
-    fun readTextChunkPagesFilesLargerThan512KbWithoutDataLoss() {
+    fun readTextChunkPagesFilesLargerThanMaxEditorBytesWithoutDataLoss() {
         val file = tempFolder.newFile("large_log.log")
         val sb = StringBuilder()
-        // ~650 KB of structured log lines (> 512 KB MAX_TEXT_EDITOR_BYTES)
-        for (i in 1..10_000) {
+        // ~4.9 MB of structured log lines (> 4 MB MAX_TEXT_EDITOR_BYTES)
+        for (i in 1..60_000) {
             sb.append("2026-12-17T10:00:00Z INFO [worker-$i] Processed event payload #$i successfully\n")
         }
         val expected = sb.toString()

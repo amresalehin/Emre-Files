@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Stop
@@ -185,8 +186,13 @@ internal fun RcloneTopBar(
         actions = {
             when {
                 inSelectionMode && activeRemote != null -> {
+                    val allSelected = state.entries.isNotEmpty() && state.selectedEntryPaths.size == state.entries.size
                     IconButton(onClick = { state.toggleSelectAll() }) {
-                        Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(
+                            imageVector = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                            contentDescription = if (allSelected) "Deselect all" else "Select all",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     IconButton(onClick = { state.downloadSelectedFiles() }) {
                         Icon(Icons.Default.Download, contentDescription = "Download selected", tint = MaterialTheme.colorScheme.onSurface)

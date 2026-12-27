@@ -232,7 +232,7 @@ internal fun RcloneBrowserContent(
                             }
                         },
                         onLongClick = { state.toggleSelection(entry) },
-                        onStream = if (!inSelectionMode && entry.isStreamableMedia) {
+                        onStream = if (!inSelectionMode && (entry.isVideo || entry.isAudio)) {
                             { state.streamRemoteMedia(activeRemote, entry, orderedEntries = filteredSorted) }
                         } else null,
                         onMore = { state.propertiesSheetEntry = entry }
@@ -581,7 +581,7 @@ internal fun RcloneEntryRow(
                 }
             }
             if (!inSelectionMode) {
-                if (entry.isStreamableMedia && onStream != null) {
+                if ((entry.isVideo || entry.isAudio) && onStream != null) {
                     IconButton(onClick = onStream, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.PlayCircle, contentDescription = "Stream", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
                     }

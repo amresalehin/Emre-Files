@@ -467,7 +467,7 @@ internal class RcloneScreenState(
                 serverRes
                     .onSuccess { server ->
                         val (targetItem, list) = withContext(Dispatchers.Default) {
-                            val allMedia = orderedEntries.filter { it.isStreamableMedia }
+                            val allMedia = orderedEntries.filter { it.isImage || it.isVideo }
                             val windowed = allMedia
                             val mapped = windowed.map { RcloneServeManager.toStreamMediaItem(server, it) }
                             val item = RcloneServeManager.toStreamMediaItem(server, target)

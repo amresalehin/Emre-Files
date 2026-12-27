@@ -1,6 +1,7 @@
 package com.amresalehin.emrex.files.explorer
 
 import com.amresalehin.emrex.core.ui.EmreTextField
+import com.amresalehin.emrex.files.rclone.RcloneEngine
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
@@ -245,14 +247,19 @@ internal fun DocumentViewerContent(
         },
         backgroundColor = viewerBackdropColor,
         topActions = {
+            val canEditRawSource = remember(entry.path, entry.canWrite, entry.sizeBytes) {
+                entry.canWrite &&
+                    entry.sizeBytes <= FileExplorerEngine.MAX_TEXT_EDITOR_BYTES &&
+                    !RcloneEngine.isPreviewCachePath(context, entry.path)
+            }
             if (onOpenRawText != null) {
                 IconButton(
                     onClick = onOpenRawText,
                     modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
-                        Icons.Outlined.Edit,
-                        contentDescription = "View source / Edit",
+                        if (canEditRawSource) Icons.Outlined.Edit else Icons.Outlined.Visibility,
+                        contentDescription = if (canEditRawSource) "Edit source" else "View raw",
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -324,9 +331,17 @@ internal fun DocumentViewerContent(
                         )
                     }
                     if (onOpenRawText != null) {
+                        val canEditRawSourceMenu = entry.canWrite &&
+                            entry.sizeBytes <= FileExplorerEngine.MAX_TEXT_EDITOR_BYTES &&
+                            !RcloneEngine.isPreviewCachePath(context, entry.path)
                         DropdownMenuItem(
-                            text = { Text("View raw / Edit") },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                            text = { Text(if (canEditRawSourceMenu) "Edit source" else "View raw") },
+                            leadingIcon = {
+                                Icon(
+                                    if (canEditRawSourceMenu) Icons.Outlined.Edit else Icons.Outlined.Visibility,
+                                    contentDescription = null
+                                )
+                            },
                             onClick = {
                                 showOverflowMenu = false
                                 onOpenRawText()

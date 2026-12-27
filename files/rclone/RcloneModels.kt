@@ -36,25 +36,28 @@ data class RcloneEntry(
     val isVideo: Boolean
         get() {
             if (isDir) return false
-            if (mimeType.startsWith("video/", ignoreCase = true)) return true
             val ext = name.substringAfterLast('.', "").lowercase()
-            return ext in VIDEO_EXTENSIONS
+            if (ext in IMAGE_EXTENSIONS || ext in AUDIO_EXTENSIONS) return false
+            if (ext in VIDEO_EXTENSIONS) return true
+            return mimeType.startsWith("video/", ignoreCase = true)
         }
 
     val isImage: Boolean
         get() {
             if (isDir) return false
-            if (mimeType.startsWith("image/", ignoreCase = true)) return true
             val ext = name.substringAfterLast('.', "").lowercase()
-            return ext in IMAGE_EXTENSIONS
+            if (ext in VIDEO_EXTENSIONS || ext in AUDIO_EXTENSIONS) return false
+            if (ext in IMAGE_EXTENSIONS) return true
+            return mimeType.startsWith("image/", ignoreCase = true)
         }
 
     val isAudio: Boolean
         get() {
             if (isDir) return false
-            if (mimeType.startsWith("audio/", ignoreCase = true)) return true
             val ext = name.substringAfterLast('.', "").lowercase()
-            return ext in AUDIO_EXTENSIONS
+            if (ext in IMAGE_EXTENSIONS || ext in VIDEO_EXTENSIONS) return false
+            if (ext in AUDIO_EXTENSIONS) return true
+            return mimeType.startsWith("audio/", ignoreCase = true)
         }
 
     val isStreamableMedia: Boolean
@@ -65,7 +68,7 @@ data class RcloneEntry(
             "mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp", "3g2", "ts", "m2ts", "flv", "wmv", "ogv", "mpeg", "mpg"
         )
         private val IMAGE_EXTENSIONS = setOf(
-            "jpg", "jpeg", "jfif", "png", "webp", "gif", "heic", "heif", "avif", "bmp", "dng", "tiff", "tif", "svg", "ico", "cr2", "nef", "arw"
+            "jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "heic", "heif", "avif", "bmp", "dib", "dng", "tiff", "tif", "svg", "ico", "cr2", "nef", "arw", "raf", "orf", "rw2"
         )
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "amr", "mid", "midi"
