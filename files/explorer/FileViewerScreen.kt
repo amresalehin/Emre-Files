@@ -84,7 +84,7 @@ import com.amresalehin.emrex.core.ui.HomeFastScrollStateScrollbar
 import com.amresalehin.emrex.core.ui.HomeFastScrollbar
 import com.amresalehin.emrex.core.ui.rememberGalleryFlingBehavior
 
-private const val HEX_PAGE_SIZE = 4096
+private const val HEX_PAGE_SIZE = 16384
 private val FLOATING_TOP_BAR_CLEARANCE = 72.dp
 private val FLOATING_BOTTOM_BAR_CLEARANCE = 88.dp
 
@@ -599,20 +599,38 @@ private fun PdfViewerContent(
         val session = pdfSession ?: return@LaunchedEffect
         if (pageCount <= 0 || currentPage !in 0 until pageCount) return@LaunchedEffect
         val targetKey = currentPage to renderBucketWidth
-        if (renderedPageKey == targetKey && pageBitmap != null) return@LaunchedEffect
-        loadingPage = true
-        withContext(Dispatchers.IO) { runCatching { session.renderPage(currentPage, targetWidthPx = renderBucketWidth) } }
-            .onSuccess { bmp ->
-                if (bmp != null) {
-                    pageBitmap = bmp
-                    renderedPageKey = targetKey
-                    errorMessage = null
-                } else {
-                    errorMessage = "Failed to render page ${currentPage + 1}."
+        if (renderedPageKey != targetKey || pageBitmap == null) {
+            val cached = session.getCachedPage(currentPage, renderBucketWidth)
+            if (cached != null) {
+                pageBitmap = cached
+                renderedPageKey = targetKey
+                errorMessage = null
+                loadingPage = false
+            } else {
+                loadingPage = true
+                withContext(Dispatchers.IO) { runCatching { session.renderPage(currentPage, targetWidthPx = renderBucketWidth) } }
+                    .onSuccess { bmp ->
+                        if (bmp != null) {
+                            pageBitmap = bmp
+                            renderedPageKey = targetKey
+                            errorMessage = null
+                        } else {
+                            errorMessage = "Failed to render page ${currentPage + 1}."
+                        }
+                    }
+                    .onFailure { err -> errorMessage = err.message ?: "Failed to render page ${currentPage + 1}." }
+                loadingPage = false
+            }
+        }
+        // Background prefetch adjacent pages so Next/Prev flips are 0ms
+        withContext(Dispatchers.IO) {
+            val neighbors = listOf(currentPage + 1, currentPage - 1, currentPage + 2)
+            for (p in neighbors) {
+                if (p in 0 until pageCount) {
+                    runCatching { session.prefetchPage(p, targetWidthPx = renderBucketWidth) }
                 }
             }
-            .onFailure { err -> errorMessage = err.message ?: "Failed to render page ${currentPage + 1}." }
-        loadingPage = false
+        }
     }
 
     FileViewerFloatingScaffold(
@@ -643,7 +661,7 @@ private fun PdfViewerContent(
                 ) {
                     IconButton(
                         onClick = { if (currentPage > 0) currentPage-- },
-                        enabled = currentPage > 0 && !loadingPage,
+                        enabled = currentPage > 0,
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(Icons.Outlined.KeyboardArrowLeft, contentDescription = "Previous page")
@@ -656,7 +674,7 @@ private fun PdfViewerContent(
                     )
                     IconButton(
                         onClick = { if (currentPage < pageCount - 1) currentPage++ },
-                        enabled = currentPage < pageCount - 1 && !loadingPage,
+                        enabled = currentPage < pageCount - 1,
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(Icons.Outlined.KeyboardArrowRight, contentDescription = "Next page")
@@ -1656,31 +1674,58 @@ private fun TextEditorContent(
     val isCsv = entry.extension.equals("csv", ignoreCase = true) || entry.extension.equals("tsv", ignoreCase = true)
     var showCsvTable by remember(entry.path) { mutableStateOf(isCsv) }
 
-    val csvRows = remember(content, isCsv, showCsvTable) {
-        if (isCsv && showCsvTable) {
-            val normalized = if (entry.extension.equals("tsv", ignoreCase = true)) content.replace('\t', ',') else content
-            UniversalFilePreviewEngine.parseCsvPreview(normalized, maxRows = Int.MAX_VALUE)
+    val csvRows by produceState<List<List<String>>>(
+        initialValue = emptyList(),
+        content,
+        isCsv,
+        showCsvTable,
+        entry.extension
+    ) {
+        value = if (isCsv && showCsvTable && content.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                val normalized = if (entry.extension.equals("tsv", ignoreCase = true)) content.replace('\t', ',') else content
+                UniversalFilePreviewEngine.parseCsvPreview(normalized, maxRows = Int.MAX_VALUE)
+            }
         } else {
             emptyList()
         }
     }
-    val largeTextLines = remember(content, isLargePagedMode) {
-        if (isLargePagedMode) splitForLargeTextViewer(content) else emptyList()
+    val largeTextLines by produceState<List<String>>(
+        initialValue = emptyList(),
+        content,
+        isLargePagedMode
+    ) {
+        value = if (isLargePagedMode && content.isNotEmpty()) {
+            withContext(Dispatchers.Default) { splitForLargeTextViewer(content) }
+        } else {
+            emptyList()
+        }
     }
-    val lineCount = remember(content) { if (content.isEmpty()) 0 else content.count { it == '\n' } + 1 }
-    val matchCount = remember(content, searchQuery) {
-        if (searchQuery.isEmpty()) 0
-        else {
-            var count = 0
-            var index = 0
-            while (index in content.indices) {
-                val found = content.indexOf(searchQuery, startIndex = index, ignoreCase = true)
-                if (found >= 0) {
-                    count++
-                    index = found + searchQuery.length
-                } else break
+    val lineCount by produceState(initialValue = 0, content) {
+        value = if (content.isEmpty()) {
+            0
+        } else if (content.length <= 65_536) {
+            content.count { it == '\n' } + 1
+        } else {
+            withContext(Dispatchers.Default) { content.count { it == '\n' } + 1 }
+        }
+    }
+    val matchCount by produceState(initialValue = 0, content, searchQuery) {
+        value = if (searchQuery.isEmpty() || content.isEmpty()) {
+            0
+        } else {
+            withContext(Dispatchers.Default) {
+                var count = 0
+                var index = 0
+                while (index in content.indices) {
+                    val found = content.indexOf(searchQuery, startIndex = index, ignoreCase = true)
+                    if (found >= 0) {
+                        count++
+                        index = found + searchQuery.length
+                    } else break
+                }
+                count
             }
-            count
         }
     }
 

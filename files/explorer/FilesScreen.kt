@@ -242,6 +242,8 @@ fun FilesScreen(
     var recentSearches by remember { mutableStateOf(FilesPreferencesStore.loadRecentSearches(context)) }
     var contentSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var isContentSearching by remember { mutableStateOf(false) }
+    var searchPhase1Entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var searchPhase1Key by remember { mutableStateOf("") }
     val contentIndexProgress by FileContentSearchEngine.indexingProgress.collectAsState()
     val contentIndexVersion by FileContentSearchEngine.indexVersion.collectAsState()
     val closeSearch: () -> Unit = {
@@ -250,6 +252,8 @@ fun FilesScreen(
         searchFilter = FileSearchFilter()
         contentSnippets = emptyMap()
         isContentSearching = false
+        searchPhase1Entries = emptyList()
+        searchPhase1Key = ""
     }
 
     var pendingScrollToFilePath by remember { mutableStateOf<String?>(null) }
@@ -511,7 +515,6 @@ fun FilesScreen(
         isSearchActive,
         searchQuery,
         searchFilter,
-        if (isSearchActive && searchQuery.isNotBlank()) contentIndexVersion else 0L,
         refreshNonce,
         resumeTick
     ) {
@@ -613,7 +616,7 @@ fun FilesScreen(
         }
         if (searchIsActive) {
             if (searchQuery.isNotBlank()) {
-                delay(90)
+                delay(45)
             }
             val searchRoot = if (activeTab.isOnLanding || activeCategory != null) activeVolumeRoot else currentPath
             val effectiveFilter = searchFilter.copy(
@@ -651,6 +654,8 @@ fun FilesScreen(
                 }
             }
 
+            searchPhase1Entries = phase1
+            searchPhase1Key = expectedContentKey
             entries = phase1
             folderSizesMap = emptyMap()
             contentSnippets = emptyMap()
@@ -658,45 +663,6 @@ fun FilesScreen(
             isLoading = false
             isRefreshing = false
             loadedContentKey = expectedContentKey
-
-            // Phase 2: Progressive in-file content search (automatic for queries >= 2 chars, or deeper when Content pill/operator is active)
-            val shouldScanContents = !SafStorageBridge.isSafPath(searchRoot) &&
-                compiledPreview.hasTextQuery &&
-                !compiledPreview.effectiveFilter.foldersOnly &&
-                FileContentSearchEngine.isCategoryCompatibleWithContentSearch(compiledPreview.effectiveFilter.category) &&
-                (explicitContentOnly || searchQuery.trim().length >= 2)
-
-            if (shouldScanContents) {
-                isContentSearching = true
-                try {
-                    val phase1Paths = if (explicitContentOnly) emptySet() else phase1.mapTo(HashSet()) { it.path }
-                    val contentMatches = withContext(Dispatchers.IO) {
-                        FileExplorerEngine.searchFileContents(
-                            context = context,
-                            rootPath = toolScanRoot,
-                            scopePath = searchRoot,
-                            query = searchQuery,
-                            filter = effectiveFilter,
-                            excludePaths = phase1Paths,
-                            maxResults = Int.MAX_VALUE
-                        )
-                    }
-                    if (contentMatches.isNotEmpty() || explicitContentOnly) {
-                        val merged = if (explicitContentOnly) {
-                            contentMatches.map { it.entry }
-                        } else {
-                            phase1 + contentMatches.map { it.entry }
-                        }
-                        entries = merged
-                        contentSnippets = contentMatches.associate { it.entry.path to it.snippet }
-                        selectedPaths = selectedPaths.intersect(merged.mapTo(HashSet()) { it.path })
-                    }
-                } finally {
-                    isContentSearching = false
-                }
-            } else {
-                isContentSearching = false
-            }
             return@LaunchedEffect
         }
 
@@ -757,6 +723,71 @@ fun FilesScreen(
     // Optional inline folder size calculation backed by persistent SQLite cache:
     // publish cached sizes immediately, then walk uncached subfolders progressively and cancellably
     // so navigating into a large folder is never starved by background FUSE walks.
+    // Phase 2: Decoupled in-file content search so background indexing never resets or re-runs Phase 1.
+    LaunchedEffect(
+        isVisible,
+        isOnLanding,
+        isSearchActive,
+        searchPhase1Key,
+        contentIndexVersion
+    ) {
+        if (!isVisible || isOnLanding || !isSearchActive) {
+            isContentSearching = false
+            return@LaunchedEffect
+        }
+        val searchHasInput = searchQuery.isNotBlank() || searchFilter.hasActiveConstraints
+        if (!searchHasInput || searchPhase1Key != expectedContentKey) {
+            isContentSearching = false
+            return@LaunchedEffect
+        }
+        val searchRoot = if (activeTab.isOnLanding || activeCategory != null) activeVolumeRoot else currentPath
+        val effectiveFilter = searchFilter.copy(
+            includeSubfolders = searchFilter.includeSubfolders || activeTab.isOnLanding || activeCategory != null,
+            showHidden = showHidden
+        )
+        val compiledPreview = FileExplorerSearchEngine.compile(searchQuery, effectiveFilter)
+        val explicitContentOnly = compiledPreview.effectiveFilter.searchContent
+        val shouldScanContents = !SafStorageBridge.isSafPath(searchRoot) &&
+            compiledPreview.hasTextQuery &&
+            !compiledPreview.effectiveFilter.foldersOnly &&
+            FileContentSearchEngine.isCategoryCompatibleWithContentSearch(compiledPreview.effectiveFilter.category) &&
+            (explicitContentOnly || searchQuery.trim().length >= 2)
+
+        if (!shouldScanContents) {
+            isContentSearching = false
+            return@LaunchedEffect
+        }
+
+        val phase1 = searchPhase1Entries
+        isContentSearching = true
+        try {
+            val phase1Paths = if (explicitContentOnly) emptySet() else phase1.mapTo(HashSet()) { it.path }
+            val contentMatches = withContext(Dispatchers.IO) {
+                FileExplorerEngine.searchFileContents(
+                    context = context,
+                    rootPath = toolScanRoot,
+                    scopePath = searchRoot,
+                    query = searchQuery,
+                    filter = effectiveFilter,
+                    excludePaths = phase1Paths,
+                    maxResults = Int.MAX_VALUE
+                )
+            }
+            if (contentMatches.isNotEmpty() || explicitContentOnly) {
+                val merged = if (explicitContentOnly) {
+                    contentMatches.map { it.entry }
+                } else {
+                    phase1 + contentMatches.map { it.entry }
+                }
+                entries = merged
+                contentSnippets = contentMatches.associate { it.entry.path to it.snippet }
+                selectedPaths = selectedPaths.intersect(merged.mapTo(HashSet()) { it.path })
+            }
+        } finally {
+            isContentSearching = false
+        }
+    }
+
     LaunchedEffect(entries, showFolderSizes, isCurrentSaf) {
         if (!showFolderSizes || isCurrentSaf) {
             folderSizesMap = emptyMap()

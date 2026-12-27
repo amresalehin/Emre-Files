@@ -179,10 +179,10 @@ class FileExplorerThumbnailFetcher(
 
     companion object {
         private const val CACHE_DIR_NAME = "file_preview_cache"
-        private const val MAX_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+        private const val MAX_DISK_CACHE_BYTES = 128L * 1024L * 1024L
         private const val PRUNE_TARGET_BYTES = 24L * 1024L * 1024L
         private const val PRUNE_EVERY_N_WRITES = 60
-        private const val MAX_ZIP_IMAGE_ENTRY_BYTES = 8L * 1024L * 1024L
+        private const val MAX_ZIP_IMAGE_ENTRY_BYTES = 32L * 1024L * 1024L
         private const val TEXT_SNIPPET_READ_BYTES = 1024
 
         val AUDIO_EXTENSIONS = setOf(

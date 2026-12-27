@@ -38,9 +38,12 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.amresalehin.emrex.core.catalog.MediaItem
 import com.amresalehin.emrex.core.media.PlaybackSourceResolver
@@ -91,6 +94,30 @@ fun QuickMediaViewerScreen(
     }
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
     val currentItem = items.getOrElse(pagerState.currentPage) { request.initialItem }
+
+    // Prefetch adjacent images into Coil's memory cache for 0ms swipes
+    LaunchedEffect(pagerState.currentPage, items) {
+        val loader = Coil.imageLoader(context)
+        val cur = pagerState.currentPage
+        val prefetchIndices = listOf(cur + 1, cur - 1, cur + 2)
+        for (idx in prefetchIndices) {
+            if (idx in items.indices) {
+                val neighbor = items[idx]
+                if (!neighbor.isVideo) {
+                    val data = if (neighbor.uri.startsWith("/")) File(neighbor.uri) else neighbor.uri
+                    loader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(data)
+                            .memoryCacheKey(neighbor.uri)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .allowHardware(true)
+                            .build()
+                    )
+                }
+            }
+        }
+    }
     var showChrome by remember { mutableStateOf(true) }
 
     // Per-URI engine selection (auto-selects LibVLC for non-Media3 protocols, or after fallback)
@@ -395,8 +422,16 @@ private fun QuickImagePage(
     var offsetX by remember(item.uri) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.uri) { mutableFloatStateOf(0f) }
 
-    val modelData = remember(item.uri) {
-        if (item.uri.startsWith("/")) File(item.uri) else item.uri
+    val imageRequest = remember(item.uri, context) {
+        val modelData = if (item.uri.startsWith("/")) File(item.uri) else item.uri
+        ImageRequest.Builder(context)
+            .data(modelData)
+            .memoryCacheKey(item.uri)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .allowHardware(true)
+            .crossfade(false)
+            .build()
     }
 
     Box(
@@ -432,10 +467,7 @@ private fun QuickImagePage(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(modelData)
-                .crossfade(true)
-                .build(),
+            model = imageRequest,
             contentDescription = item.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -458,11 +490,22 @@ private fun QuickExoVideoPage(
 ) {
     val context = LocalContext.current
     val player = remember(item.uri) {
-        ExoPlayer.Builder(context).build().apply {
-            val uri = if (item.uri.startsWith("/")) Uri.fromFile(File(item.uri)) else Uri.parse(item.uri)
-            setMediaItem(ExoMediaItem.fromUri(uri))
-            prepare()
-        }
+        val fastLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                250,    // bufferForPlaybackMs (fast start)
+                500     // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(fastLoadControl)
+            .build()
+            .apply {
+                val uri = if (item.uri.startsWith("/")) Uri.fromFile(File(item.uri)) else Uri.parse(item.uri)
+                setMediaItem(ExoMediaItem.fromUri(uri))
+                prepare()
+            }
     }
 
     DisposableEffect(player, item.uri) {

@@ -6,6 +6,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,30 +44,59 @@ class PdfDocumentSession private constructor(
     private val renderer: PdfRenderer
 ) : Closeable {
 
+    private val renderLock = Any()
+    @Volatile
+    private var isClosed = false
+
+    private val pageCache = object : LruCache<Pair<Int, Int>, Bitmap>(8) {}
+
     val pageCount: Int
-        get() = renderer.pageCount
+        get() = synchronized(renderLock) { if (isClosed) 0 else renderer.pageCount }
+
+    fun getCachedPage(pageIndex: Int, targetWidthPx: Int = 1280): Bitmap? {
+        val key = pageIndex to targetWidthPx.coerceAtLeast(1)
+        return pageCache.get(key)?.takeUnless { it.isRecycled }
+    }
 
     fun renderPage(pageIndex: Int, targetWidthPx: Int = 1280): Bitmap? {
-        if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
         val safeWidth = targetWidthPx.coerceAtLeast(1)
-        return runCatching {
-            renderer.openPage(pageIndex).use { page ->
-                val pageWidth = page.width.coerceAtLeast(1)
-                val pageHeight = page.height.coerceAtLeast(1)
-                val targetHeight = ((pageHeight.toFloat() / pageWidth.toFloat()) * safeWidth)
-                    .roundToInt()
-                    .coerceAtLeast(1)
-                val bitmap = Bitmap.createBitmap(safeWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                bitmap.eraseColor(Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap
-            }
-        }.getOrNull()
+        val cacheKey = pageIndex to safeWidth
+        pageCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return it }
+
+        return synchronized(renderLock) {
+            if (isClosed || pageIndex < 0 || pageIndex >= renderer.pageCount) return@synchronized null
+            pageCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@synchronized it }
+            runCatching {
+                renderer.openPage(pageIndex).use { page ->
+                    val pageWidth = page.width.coerceAtLeast(1)
+                    val pageHeight = page.height.coerceAtLeast(1)
+                    val targetHeight = ((pageHeight.toFloat() / pageWidth.toFloat()) * safeWidth)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(safeWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    pageCache.put(cacheKey, bitmap)
+                    bitmap
+                }
+            }.getOrNull()
+        }
+    }
+
+    fun prefetchPage(pageIndex: Int, targetWidthPx: Int = 1280) {
+        if (isClosed) return
+        val safeWidth = targetWidthPx.coerceAtLeast(1)
+        if (pageCache.get(pageIndex to safeWidth)?.takeUnless { it.isRecycled } != null) return
+        renderPage(pageIndex, safeWidth)
     }
 
     override fun close() {
-        runCatching { renderer.close() }
-        runCatching { descriptor.close() }
+        synchronized(renderLock) {
+            isClosed = true
+            pageCache.evictAll()
+            runCatching { renderer.close() }
+            runCatching { descriptor.close() }
+        }
     }
 
     companion object {
@@ -94,6 +124,7 @@ class PdfDocumentSession private constructor(
 object UniversalFilePreviewEngine {
 
     private const val HEX_BYTES_PER_LINE = 16
+    private val HEX_CHARS = "0123456789ABCDEF".toCharArray()
 
     fun getPdfPageCount(path: String): Int {
         return PdfDocumentSession.open(path).getOrNull()?.use { it.pageCount } ?: 0
@@ -145,12 +176,16 @@ object UniversalFilePreviewEngine {
             val rowEnd = minOf(rowStart + HEX_BYTES_PER_LINE, actualRead)
             val lineOffset = safeOffset + rowStart
             val sb = StringBuilder(80)
-            sb.append(String.format(Locale.US, "%08X  ", lineOffset))
+            for (shift in 28 downTo 0 step 4) {
+                sb.append(HEX_CHARS[((lineOffset ushr shift) and 0xFL).toInt()])
+            }
+            sb.append("  ")
 
             for (i in 0 until HEX_BYTES_PER_LINE) {
                 if (rowStart + i < rowEnd) {
                     val b = buffer[rowStart + i].toInt() and 0xFF
-                    sb.append(String.format(Locale.US, "%02X", b))
+                    sb.append(HEX_CHARS[b ushr 4])
+                    sb.append(HEX_CHARS[b and 0x0F])
                 } else {
                     sb.append("  ")
                 }

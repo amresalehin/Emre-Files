@@ -96,8 +96,8 @@ object RcloneEngine {
     private const val DIR_CACHE_FRESH_TTL_MS = 300_000L // 5 min (matches rclone VFS --dir-cache-time)
     private const val DIR_CACHE_STALE_TTL_MS = 1_800_000L // 30 min (matches FsCacheExpireDuration)
     private const val DIR_CACHE_DISK_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-    private const val MAX_CACHED_DIRS = 128
-    private const val MAX_DISK_CACHED_DIRS = 160
+    private const val MAX_CACHED_DIRS = 512
+    private const val MAX_DISK_CACHED_DIRS = 512
     private const val OPEN_CACHE_MAX_BYTES = 150L * 1024L * 1024L
 
     private val diskCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

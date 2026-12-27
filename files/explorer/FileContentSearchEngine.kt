@@ -57,16 +57,16 @@ data class ContentIndexProgress(
  */
 object FileContentSearchEngine {
 
-    const val MAX_PLAIN_TEXT_FILE_BYTES = 4L * 1024L * 1024L
-    const val MAX_OFFICE_ZIP_FILE_BYTES = 25L * 1024L * 1024L
-    const val MAX_PDF_FILE_BYTES = 15L * 1024L * 1024L
+    const val MAX_PLAIN_TEXT_FILE_BYTES = 16L * 1024L * 1024L
+    const val MAX_OFFICE_ZIP_FILE_BYTES = 64L * 1024L * 1024L
+    const val MAX_PDF_FILE_BYTES = 64L * 1024L * 1024L
     const val MAX_CANDIDATE_FILE_BYTES = MAX_OFFICE_ZIP_FILE_BYTES
 
-    private const val MAX_PLAIN_TEXT_READ_BYTES = 16 * 1024 * 1024
-    private const val MAX_EXTRACTED_CHARS = 4 * 1024 * 1024
-    private const val MAX_PDF_STREAM_INFLATE_BYTES = 4 * 1024 * 1024
-    private const val MAX_CACHE_ENTRIES = 160
-    private const val MAX_CACHE_CHARS = 4_000_000
+    private const val MAX_PLAIN_TEXT_READ_BYTES = 32 * 1024 * 1024
+    private const val MAX_EXTRACTED_CHARS = 8 * 1024 * 1024
+    private const val MAX_PDF_STREAM_INFLATE_BYTES = 8 * 1024 * 1024
+    private const val MAX_CACHE_ENTRIES = 512
+    private const val MAX_CACHE_CHARS = 16_000_000
     private const val SNIPPET_RADIUS = 48
 
     val PLAIN_TEXT_EXTENSIONS: Set<String> = FileEntry.TEXT_EDITABLE_EXTENSIONS + setOf(
@@ -99,6 +99,7 @@ object FileContentSearchEngine {
 
     private const val MAX_PERSISTED_BODY_CHARS = 2 * 1024 * 1024
     private const val INDEX_BATCH_SIZE = 48
+    private const val INDEX_VERSION_EMIT_INTERVAL_MS = 1_500L
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val contentScanDispatcher = Dispatchers.IO.limitedParallelism(4)
@@ -152,6 +153,8 @@ object FileContentSearchEngine {
                 )
 
                 val workerSemaphore = Semaphore(3)
+                var lastVersionEmitMillis = 0L
+                var hasPendingVersionEmit = false
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val batch = db.queryPendingContentIndexFiles(
@@ -186,7 +189,14 @@ object FileContentSearchEngine {
 
                     db.upsertIndexedContents(rootPath, extractedItems)
                     indexedSoFar = (indexedSoFar + extractedItems.size).coerceAtMost(totalToIndex)
-                    _indexVersion.value = _indexVersion.value + 1L
+                    val nowMillis = System.currentTimeMillis()
+                    if (nowMillis - lastVersionEmitMillis >= INDEX_VERSION_EMIT_INTERVAL_MS) {
+                        _indexVersion.value = _indexVersion.value + 1L
+                        lastVersionEmitMillis = nowMillis
+                        hasPendingVersionEmit = false
+                    } else {
+                        hasPendingVersionEmit = true
+                    }
                     _indexingProgress.value = ContentIndexProgress(
                         rootPath = rootPath,
                         indexedCount = indexedSoFar,
@@ -196,6 +206,9 @@ object FileContentSearchEngine {
                     yield()
                 }
 
+                if (hasPendingVersionEmit) {
+                    _indexVersion.value = _indexVersion.value + 1L
+                }
                 stats = db.getContentIndexStats(
                     rootPath = rootPath,
                     searchableExtensions = CONTENT_SEARCHABLE_EXTENSIONS,

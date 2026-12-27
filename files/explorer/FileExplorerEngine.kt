@@ -60,8 +60,8 @@ object FileExplorerEngine {
     private const val SEARCH_INDEX_TTL_MS = 90_000L
     private const val SQLITE_INDEX_FRESHNESS_MS = 5L * 60L * 1000L // 5 minutes
     private const val SEARCH_INDEX_MAX_ENTRIES = Int.MAX_VALUE
-    const val MAX_TEXT_EDITOR_BYTES = 512L * 1024L // 512 KB safe inline editor cap
-    const val LARGE_TEXT_CHUNK_BYTES = 128 * 1024 // 128 KB page size for large text files
+    const val MAX_TEXT_EDITOR_BYTES = 4L * 1024L * 1024L // 4 MB inline editor threshold
+    const val LARGE_TEXT_CHUNK_BYTES = 512 * 1024 // 512 KB page size for very large text files
 
     // Aligned with FileExplorerHardening.RICH_MIME_TYPES (includes all camera RAW & modern image formats)
     private val IMAGE_EXTENSIONS = setOf(
@@ -1361,13 +1361,49 @@ object FileExplorerEngine {
                     nowMillis = now
                 )
 
-                // Stage 2: Fuzzy / diacritic / mid-word substring fallback when fast FTS/LIKE
-                // returns few hits (e.g. typos like "invocie" or accents like "resume" -> "résumé").
-                val needFuzzyFallback = stage1Ranked.size < 25 &&
+                // Stage 2a: If FTS returned very few hits, try a fast SQLite LIKE substring pass
+                // (catches mid-word hits like "2026" in "abc2026def") without scanning thousands of rows.
+                val needSubstringFallback = stage1Ranked.size < 5 &&
+                    hints.canUseFtsFastPath &&
+                    hints.likeTokens.isNotEmpty()
+                val merged = LinkedHashMap<String, FileEntry>(stage1.size + 64)
+                for (e in stage1) merged[e.path] = e
+                var afterSubstring = stage1Ranked
+
+                if (needSubstringFallback) {
+                    coroutineContext.ensureActive()
+                    val likePool = db.searchIndexedFiles(
+                        rootPath = rootPath,
+                        scopePath = scopePath,
+                        includeSubfolders = true,
+                        hints = hints,
+                        largeFileThresholdBytes = LARGE_FILE_THRESHOLD_BYTES,
+                        recentCutoffMillis = recentCutoff,
+                        useFts = false,
+                        useLikePreFilter = true,
+                        limit = maxResults
+                    )
+                    if (likePool.isNotEmpty()) {
+                        for (e in likePool) merged.putIfAbsent(e.path, e)
+                        afterSubstring = FileExplorerSearchEngine.filterAndRank(
+                            candidates = merged.values,
+                            compiled = compiled,
+                            scopeRootPath = scopePath,
+                            maxResults = maxResults,
+                            nowMillis = now
+                        )
+                    }
+                }
+
+                // Stage 2b: Only run the bounded fuzzy / diacritic fallback when exact FTS + LIKE
+                // produced ZERO matches and the query has a fuzzy-eligible token (length >= 4).
+                val hasFuzzyEligibleToken = hints.likeTokens.any { it.length >= 4 }
+                val needFuzzyFallback = afterSubstring.isEmpty() &&
                     hints.supportsFuzzyFallback &&
+                    hasFuzzyEligibleToken &&
                     (hints.canUseFtsFastPath || hints.likeTokens.isNotEmpty())
                 if (!needFuzzyFallback) {
-                    return stage1Ranked
+                    return afterSubstring
                 }
 
                 coroutineContext.ensureActive()
@@ -1380,11 +1416,9 @@ object FileExplorerEngine {
                     recentCutoffMillis = recentCutoff,
                     useFts = false,
                     useLikePreFilter = false,
-                    limit = 15_000
+                    limit = 10_000
                 )
                 coroutineContext.ensureActive()
-                val merged = LinkedHashMap<String, FileEntry>(stage1.size + fallbackPool.size)
-                for (e in stage1) merged[e.path] = e
                 for (e in fallbackPool) merged.putIfAbsent(e.path, e)
                 return FileExplorerSearchEngine.filterAndRank(
                     candidates = merged.values,
@@ -2152,7 +2186,7 @@ object FileExplorerEngine {
         val file = File(path)
         if (!file.exists() || !file.isFile) error("File not found")
         if (file.length() > MAX_TEXT_EDITOR_BYTES) {
-            error("File is larger than 512 KB; open with an external editor")
+            error("File is larger than 4 MB; open in paged viewer or external editor")
         }
         file.readText(Charsets.UTF_8)
     }

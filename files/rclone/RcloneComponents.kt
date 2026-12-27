@@ -59,8 +59,8 @@ import com.amresalehin.emrex.files.explorer.fastScrollInitialLabel
 import com.amresalehin.emrex.files.explorer.resolveFileTypeIcon
 import com.amresalehin.emrex.core.ui.FastScrollSection
 
-private const val MAX_PREVIEW_IMAGE_BYTES = 25L * 1024L * 1024L
-private const val MAX_PREVIEW_VIDEO_BYTES = 512L * 1024L * 1024L
+private const val MAX_PREVIEW_IMAGE_BYTES = 100L * 1024L * 1024L
+private const val MAX_PREVIEW_VIDEO_BYTES = 4L * 1024L * 1024L * 1024L
 
 internal fun providerIconFor(type: String): ImageVector = RcloneIcons.forProvider(type)
 

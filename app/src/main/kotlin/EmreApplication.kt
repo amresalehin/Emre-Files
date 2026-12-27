@@ -75,7 +75,7 @@ class EmreApplication : Application() {
 
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = am?.isLowRamDevice ?: false
-        val cachePercent = if (isLowRam) 0.18 else 0.28
+        val cachePercent = if (isLowRam) 0.22 else 0.35
         val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(4)
         val imageIoDispatcher = Dispatchers.IO.limitedParallelism(if (isLowRam) 4 else cpuCores.coerceIn(4, 8))
         val imageComputeDispatcher = Dispatchers.Default.limitedParallelism(if (isLowRam) 2 else (cpuCores / 2).coerceIn(2, 4))
@@ -95,7 +95,7 @@ class EmreApplication : Application() {
                     .directory(File(cacheDir, "image_cache"))
                     .maxSizePercent(0.02)
                     .minimumMaxSizeBytes(10L * 1024 * 1024)
-                    .maximumMaxSizeBytes(if (isLowRam) 96L * 1024 * 1024 else 192L * 1024 * 1024)
+                    .maximumMaxSizeBytes(if (isLowRam) 128L * 1024 * 1024 else 512L * 1024 * 1024)
                     .build()
             }
             .components {

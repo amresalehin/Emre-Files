@@ -78,7 +78,8 @@ object FileExplorerSearchEngine {
         val pathIncludes: List<String>,
         val pathExcludes: List<String>,
         val sqlHints: FileSearchSqlHints,
-        internal val branches: List<CompiledBranch>
+        internal val branches: List<CompiledBranch>,
+        internal val normFullQuery: String = normalizeForMatch(rawQuery)
     )
 
     fun compile(
@@ -367,7 +368,8 @@ object FileExplorerSearchEngine {
             pathIncludes = pathIncludes,
             pathExcludes = pathExcludes,
             sqlHints = sqlHints,
-            branches = compiledBranches
+            branches = compiledBranches,
+            normFullQuery = normalizeForMatch(trimmed)
         )
     }
 
@@ -456,7 +458,8 @@ object FileExplorerSearchEngine {
         entry: FileEntry,
         compiled: CompiledFileSearch,
         scopeRootPath: String = "",
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        allowParentFuzzy: Boolean = true
     ): Int {
         if (!matchesStructuredFilter(entry, compiled, nowMillis)) return 0
         if (!compiled.hasTextQuery) return 100
@@ -515,7 +518,8 @@ object FileExplorerSearchEngine {
                     when {
                         normExt.isNotEmpty() && normExt == token.normalized -> 560
                         normParent.isNotEmpty() && normParent.contains(token.normalized) -> 420
-                        normParent.isNotEmpty() && token.normalized.length >= 4 &&
+                        allowParentFuzzy && normParent.isNotEmpty() && normParent.length <= 96 &&
+                            token.normalized.length >= 4 &&
                             FuzzySearchMatcher.score(normParent, token.normalized) >= 48 -> 320
                         else -> 0
                     }
@@ -533,7 +537,7 @@ object FileExplorerSearchEngine {
             if (branchMatched) {
                 var branchScore = if (positiveCount > 0) tokenScoreSum / positiveCount else 100
                 // Bonus if the full unsplit normalized query matches the filename directly
-                val normFullQuery = normalizeForMatch(compiled.rawQuery)
+                val normFullQuery = compiled.normFullQuery
                 if (normFullQuery.isNotEmpty() && positiveCount > 1) {
                     when {
                         normName == normFullQuery || normStem == normFullQuery -> branchScore = 1000
@@ -569,7 +573,13 @@ object FileExplorerSearchEngine {
 
         val scored = ArrayList<Pair<FileEntry, Int>>(128)
         for (entry in candidates) {
-            val score = scoreEntry(entry, compiled, scopeRootPath, nowMillis)
+            val score = scoreEntry(
+                entry = entry,
+                compiled = compiled,
+                scopeRootPath = scopeRootPath,
+                nowMillis = nowMillis,
+                allowParentFuzzy = false
+            )
             if (score > 0) {
                 scored.add(entry to score)
             }
@@ -837,7 +847,7 @@ object FileExplorerSearchEngine {
             return if (isWordBoundary) 820 else 740
         }
 
-        if (token.isQuoted) return 0
+        if (token.isQuoted || q.length <= 3) return 0
 
         // Fuzzy + camelCase / typo-tolerant match via shared FuzzySearchMatcher
         val fuzzyScore = FuzzySearchMatcher.score(normName, q)
@@ -889,7 +899,7 @@ object FileExplorerSearchEngine {
                 }
                 val subTokens = extractAlnumTokens(token.normalized)
                 for (sub in subTokens) {
-                    if (sub.length >= 2) {
+                    if (sub.isNotEmpty()) {
                         val lower = sub.lowercase()
                         if (lower in setOf("and", "or", "not", "near")) {
                             ftsTerms.add("\"$lower\"*")
@@ -902,7 +912,7 @@ object FileExplorerSearchEngine {
         }
         for (p in pathIncludes) {
             for (sub in extractAlnumTokens(p)) {
-                if (sub.length >= 2) {
+                if (sub.isNotEmpty()) {
                     ftsTerms.add("$sub*")
                 }
             }

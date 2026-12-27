@@ -47,6 +47,12 @@ data class IndexedContentEntry(
 class FileExplorerDatabase(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    @Volatile
+    private var cachedHasSearchFts: Boolean? = null
+
+    @Volatile
+    private var cachedHasContentFts: Boolean? = null
+
     init {
         runCatching { setWriteAheadLoggingEnabled(true) }
     }
@@ -55,9 +61,12 @@ class FileExplorerDatabase(context: Context) :
         super.onConfigure(db)
         runCatching { db.enableWriteAheadLogging() }
         runCatching {
-            db.rawQuery("PRAGMA synchronous = NORMAL", null).use { }
-            db.rawQuery("PRAGMA temp_store = MEMORY", null).use { }
-            db.rawQuery("PRAGMA cache_size = -8192", null).use { }
+            // Android SQLite only executes PRAGMAs once the cursor moves.
+            db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() }
+            db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() }
+            db.rawQuery("PRAGMA cache_size = -16384", null).use { it.moveToFirst() }
+            db.rawQuery("PRAGMA mmap_size = 268435456", null).use { it.moveToFirst() }
+            db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
         }
     }
 
@@ -181,6 +190,7 @@ class FileExplorerDatabase(context: Context) :
     }
 
     private fun createSearchFtsTable(db: SQLiteDatabase) {
+        cachedHasSearchFts = null
         val created = runCatching {
             db.execSQL(
                 """
@@ -211,6 +221,7 @@ class FileExplorerDatabase(context: Context) :
     }
 
     private fun createContentIndexTables(db: SQLiteDatabase) {
+        cachedHasContentFts = null
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS file_content_meta (
@@ -250,21 +261,29 @@ class FileExplorerDatabase(context: Context) :
         }
     }
 
-    private fun hasContentFtsTable(db: SQLiteDatabase): Boolean =
-        runCatching {
+    private fun hasContentFtsTable(db: SQLiteDatabase): Boolean {
+        cachedHasContentFts?.let { return it }
+        val exists = runCatching {
             db.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_content_fts' LIMIT 1",
                 null
             ).use { it.moveToFirst() }
         }.getOrDefault(false)
+        cachedHasContentFts = exists
+        return exists
+    }
 
-    private fun hasSearchFtsTable(db: SQLiteDatabase): Boolean =
-        runCatching {
+    private fun hasSearchFtsTable(db: SQLiteDatabase): Boolean {
+        cachedHasSearchFts?.let { return it }
+        val exists = runCatching {
             db.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='indexed_files_fts' LIMIT 1",
                 null
             ).use { it.moveToFirst() }
         }.getOrDefault(false)
+        cachedHasSearchFts = exists
+        return exists
+    }
 
     private fun rebuildSearchFts(db: SQLiteDatabase) {
         if (!hasSearchFtsTable(db)) return
