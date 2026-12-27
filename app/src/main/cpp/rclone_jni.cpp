@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 
@@ -16,7 +17,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
-std::mutex g_init_mutex;
+std::shared_mutex g_lifecycle_mutex;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_log_pipe_started{false};
 
@@ -100,7 +101,7 @@ void startStdioCaptureOnce() {
 
 void ensureRcloneInitialized() {
     if (!g_initialized.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(g_init_mutex);
+        std::unique_lock<std::shared_mutex> lock(g_lifecycle_mutex);
         if (!g_initialized.load(std::memory_order_acquire)) {
             startStdioCaptureOnce();
             RcloneInitialize();
@@ -180,7 +181,7 @@ Java_com_amresalehin_emrex_files_rclone_RcloneNativeBridge_nativeFinalize(
     JNIEnv* /* env */,
     jclass /* clazz */
 ) {
-    std::lock_guard<std::mutex> lock(g_init_mutex);
+    std::unique_lock<std::shared_mutex> lock(g_lifecycle_mutex);
     if (g_initialized.load(std::memory_order_acquire)) {
         RcloneFinalize();
         g_initialized.store(false, std::memory_order_release);
@@ -249,6 +250,12 @@ Java_com_amresalehin_emrex_files_rclone_RcloneNativeBridge_nativeRpcBytes(
         inputStr = "{}";
     }
 
+    std::shared_lock<std::shared_mutex> lock(g_lifecycle_mutex);
+    if (!g_initialized.load(std::memory_order_acquire)) {
+        const char* err = "{\"error\":\"librclone is not initialized\"}";
+        return packRpcBytes(env, 503, err, std::strlen(err));
+    }
+
     struct RcloneRPCResult rpcRes = RcloneRPC(
         const_cast<char*>(methodStr.c_str()),
         const_cast<char*>(inputStr.c_str())
@@ -295,6 +302,13 @@ Java_com_amresalehin_emrex_files_rclone_RcloneNativeBridge_nativeRpc(
     std::string inputStr(cInput ? cInput : "{}");
     if (cMethod) env->ReleaseStringUTFChars(jMethod, cMethod);
     if (cInput) env->ReleaseStringUTFChars(jInput, cInput);
+
+    std::shared_lock<std::shared_mutex> lock(g_lifecycle_mutex);
+    if (!g_initialized.load(std::memory_order_acquire)) {
+        env->SetObjectArrayElement(resultArray, 0, env->NewStringUTF("503"));
+        env->SetObjectArrayElement(resultArray, 1, env->NewStringUTF("{\"error\":\"librclone is not initialized\"}"));
+        return resultArray;
+    }
 
     struct RcloneRPCResult rpcRes = RcloneRPC(
         const_cast<char*>(methodStr.c_str()),

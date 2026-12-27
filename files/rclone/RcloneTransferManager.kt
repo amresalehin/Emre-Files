@@ -106,27 +106,32 @@ object RcloneTransferManager {
             stopPreviousActiveJobIfAny(appCtx)
             var downloaded = 0
             var lastError: String? = null
+            val usedNames = HashSet<String>()
+            var completedNormally = false
+            var currentJobId: Long? = null
             try {
                 files.forEachIndexed { idx, entry ->
+                    val destName = sanitizeAndDeduplicateDestName(localDestDir, entry.name, usedNames)
                     val group = "emre_rclone_${groupSeq.getAndIncrement()}"
-                    val label = "Downloading (${idx + 1}/${files.size}) ${entry.name}"
+                    val label = "Downloading (${idx + 1}/${files.size}) $destName"
                     val startResult = RcloneEngine.copyFile(
                         context = appCtx,
                         srcFs = RcloneEngine.normalizeRemoteFs(remoteName),
                         srcRemote = entry.path,
                         dstFs = localDestDir.absolutePath,
-                        dstRemote = entry.name,
+                        dstRemote = destName,
                         async = true,
                         group = group
                     )
                     val jobId = startResult.getOrElse { err ->
-                        lastError = err.message ?: "Failed to download ${entry.name}"
+                        lastError = err.message ?: "Failed to download $destName"
                         return@forEachIndexed
                     }
                     if (jobId == null) {
                         downloaded++
                         return@forEachIndexed
                     }
+                    currentJobId = jobId
                     _state.value = RcloneTransferUiState(
                         activeTransfer = RcloneActiveTransfer(
                             jobId = jobId,
@@ -140,10 +145,11 @@ object RcloneTransferManager {
                     )
                     startForegroundServiceSafe(appCtx)
                     val itemRes = pollJobToCompletion(appCtx, jobId, group, RcloneTransferMode.DOWNLOAD)
+                    currentJobId = null
                     if (itemRes.isSuccess) {
                         downloaded++
                     } else {
-                        lastError = itemRes.exceptionOrNull()?.message ?: "Failed to download ${entry.name}"
+                        lastError = itemRes.exceptionOrNull()?.message ?: "Failed to download $destName"
                     }
                 }
                 val summary = if (downloaded == files.size) {
@@ -151,6 +157,7 @@ object RcloneTransferManager {
                 } else {
                     "Downloaded $downloaded of ${files.size} files" + (lastError?.let { " ($it)" } ?: "")
                 }
+                completedNormally = true
                 _state.value = RcloneTransferUiState(activeTransfer = null, lastStatusMessage = summary)
                 if (downloaded > 0) {
                     dispatchFinished(onFinished, Result.success(summary))
@@ -159,6 +166,16 @@ object RcloneTransferManager {
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } finally {
+                if (!completedNormally) {
+                    val active = _state.value.activeTransfer
+                    if (active != null && (currentJobId == null || active.jobId == currentJobId)) {
+                        _state.value = RcloneTransferUiState(
+                            activeTransfer = null,
+                            lastStatusMessage = _state.value.lastStatusMessage ?: "Download cancelled"
+                        )
+                    }
+                }
             }
         }
     }
@@ -336,6 +353,33 @@ object RcloneTransferManager {
         scope.launch {
             runCatching { RcloneEngine.stopJob(appCtx, active.jobId) }
         }
+    }
+
+
+    private fun sanitizeAndDeduplicateDestName(
+        destDir: File,
+        rawName: String,
+        usedNames: MutableSet<String>
+    ): String {
+        val baseLeaf = rawName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\u0000-\u001F]"), "")
+            .trim()
+            .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+            ?: "download"
+        val dotIdx = baseLeaf.lastIndexOf('.')
+        val hasExt = dotIdx > 0 && dotIdx < baseLeaf.lastIndex
+        val stem = if (hasExt) baseLeaf.substring(0, dotIdx) else baseLeaf
+        val ext = if (hasExt) baseLeaf.substring(dotIdx) else ""
+
+        var candidate = baseLeaf
+        var counter = 1
+        while (!usedNames.add(candidate.lowercase()) || File(destDir, candidate).exists()) {
+            candidate = "$stem ($counter)$ext"
+            counter++
+        }
+        return candidate
     }
 
     private fun startForegroundServiceSafe(context: Context) {

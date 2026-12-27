@@ -65,9 +65,14 @@ class RcloneTransferService : Service() {
             RcloneTransferManager.cancelActiveJob(this)
         }
         if (RcloneTransferManager.state.value.activeTransfer == null) {
-            stopSelf()
+            stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        RcloneTransferManager.cancelActiveJob(this)
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

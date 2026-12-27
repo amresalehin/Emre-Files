@@ -27,13 +27,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import com.amresalehin.emrex.files.explorer.*
 import com.amresalehin.emrex.files.rclone.RcloneIcons
@@ -120,8 +121,7 @@ fun EmreApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(if (activeTab == RootTab.FILES) 1f else 0f)
-                .alpha(if (activeTab == RootTab.FILES) 1f else 0f)
+                .rootTabVisibility(isActive = activeTab == RootTab.FILES)
         ) {
             FilesScreen(
                 isVisible = activeTab == RootTab.FILES && !hasTopOverlay,
@@ -151,8 +151,7 @@ fun EmreApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (activeTab == RootTab.RCLONE) 1f else 0f)
-                    .alpha(if (activeTab == RootTab.RCLONE) 1f else 0f)
+                    .rootTabVisibility(isActive = activeTab == RootTab.RCLONE)
                     .padding(bottom = if (showBottomBar && activeTab == RootTab.RCLONE) bottomBarHeight else 0.dp)
             ) {
                 RcloneScreen(
@@ -175,8 +174,7 @@ fun EmreApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (activeTab == RootTab.TOOLS) 1f else 0f)
-                    .alpha(if (activeTab == RootTab.TOOLS) 1f else 0f)
+                    .rootTabVisibility(isActive = activeTab == RootTab.TOOLS)
             ) {
                 FileToolsHubScreen(
                     isVisible = activeTab == RootTab.TOOLS && !hasTopOverlay,
@@ -203,8 +201,7 @@ fun EmreApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (activeTab == RootTab.SETTINGS) 1f else 0f)
-                    .alpha(if (activeTab == RootTab.SETTINGS) 1f else 0f)
+                    .rootTabVisibility(isActive = activeTab == RootTab.SETTINGS)
             ) {
                 SettingsScreen(
                     isVisible = activeTab == RootTab.SETTINGS && !hasTopOverlay,
@@ -402,3 +399,17 @@ private fun FloatingExplorerNavBar(
         }
     }
 }
+
+
+private fun Modifier.rootTabVisibility(isActive: Boolean): Modifier =
+    this
+        .zIndex(if (isActive) 1f else 0f)
+        .then(if (isActive) Modifier else Modifier.clearAndSetSemantics {})
+        .layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                if (isActive) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+        }

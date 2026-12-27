@@ -12,7 +12,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.Arrays
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
@@ -1252,10 +1254,15 @@ object FileExplorerToolsEngine {
     const val ENCRYPTED_EXTENSION = ".emreenc"
     // -------------------------------------------------------------------------
 
-    private val ENC_MAGIC = byteArrayOf('E'.code.toByte(), 'M'.code.toByte(), 'R'.code.toByte(), 'E'.code.toByte(), 'E'.code.toByte(), '1'.code.toByte())
+    private val ENC_MAGIC_V1 = byteArrayOf('E'.code.toByte(), 'M'.code.toByte(), 'R'.code.toByte(), 'E'.code.toByte(), 'E'.code.toByte(), '1'.code.toByte())
+    private val ENC_MAGIC_V2 = byteArrayOf('E'.code.toByte(), 'M'.code.toByte(), 'R'.code.toByte(), 'E'.code.toByte(), 'E'.code.toByte(), '2'.code.toByte())
     private const val ENC_SALT_BYTES = 16
     private const val ENC_IV_BYTES = 12
     private const val ENC_PBKDF2_ITERATIONS = 100_000
+    private const val ENC_CHUNK_BYTES = 64 * 1024
+    private const val ENC_MAX_CHUNK_BYTES = 4 * 1024 * 1024
+    private const val ENC_GCM_TAG_BYTES = 16
+    private const val ENC_MAX_LEGACY_V1_BYTES = 64L * 1024L * 1024L
 
     fun encryptFileWithPassphrase(sourcePath: String, passphrase: String): FileOperationResult {
         if (passphrase.length < 4) {
@@ -1270,18 +1277,48 @@ object FileExplorerToolsEngine {
         return runCatching {
             val rng = SecureRandom()
             val salt = ByteArray(ENC_SALT_BYTES).also { rng.nextBytes(it) }
-            val iv = ByteArray(ENC_IV_BYTES).also { rng.nextBytes(it) }
+            val baseIv = ByteArray(ENC_IV_BYTES).also { rng.nextBytes(it) }
             val key = deriveAesKey(passphrase, salt)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-            val plaintext = source.readBytes()
-            val ciphertext = cipher.doFinal(plaintext)
-            FileOutputStream(target).use { fos ->
-                fos.write(ENC_MAGIC)
-                fos.write(salt)
-                fos.write(iv)
-                fos.write(ciphertext)
-                fos.flush()
+
+            BufferedInputStream(FileInputStream(source), ENC_CHUNK_BYTES).use { input ->
+                BufferedOutputStream(FileOutputStream(target), ENC_CHUNK_BYTES).use { output ->
+                    output.write(ENC_MAGIC_V2)
+                    output.write(salt)
+                    output.write(baseIv)
+                    output.write(ByteBuffer.allocate(4).putInt(ENC_CHUNK_BYTES).array())
+
+                    val buf = ByteArray(ENC_CHUNK_BYTES)
+                    var chunkIndex = 0L
+                    var currentLen = readUpTo(input, buf, ENC_CHUNK_BYTES)
+                    if (currentLen <= 0) {
+                        // Empty file: emit one authenticated final empty chunk
+                        val chunkIv = deriveChunkIv(baseIv, 0L)
+                        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, chunkIv))
+                        cipher.updateAAD(buildChunkAad(0L, isFinal = true))
+                        val encrypted = cipher.doFinal(ByteArray(0))
+                        output.write(ByteBuffer.allocate(4).putInt(encrypted.size).array())
+                        output.write(encrypted)
+                    } else {
+                        val nextBuf = ByteArray(ENC_CHUNK_BYTES)
+                        while (currentLen > 0) {
+                            val nextLen = readUpTo(input, nextBuf, ENC_CHUNK_BYTES)
+                            val isFinal = nextLen <= 0
+                            val chunkIv = deriveChunkIv(baseIv, chunkIndex)
+                            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, chunkIv))
+                            cipher.updateAAD(buildChunkAad(chunkIndex, isFinal))
+                            val encrypted = cipher.doFinal(buf, 0, currentLen)
+                            output.write(ByteBuffer.allocate(4).putInt(encrypted.size).array())
+                            output.write(encrypted)
+                            chunkIndex++
+                            if (nextLen > 0) {
+                                System.arraycopy(nextBuf, 0, buf, 0, nextLen)
+                            }
+                            currentLen = nextLen
+                        }
+                    }
+                    output.flush()
+                }
             }
             FileOperationResult(1, 0, "Encrypted to ${target.name}", listOf(target.absolutePath))
         }.getOrElse {
@@ -1306,22 +1343,16 @@ object FileExplorerToolsEngine {
         }
         val target = FileExplorerEngine.resolveNonConflictingTarget(parent, rawName, isDirectory = false)
         return runCatching {
-            val allBytes = source.readBytes()
-            val headerLen = ENC_MAGIC.size + ENC_SALT_BYTES + ENC_IV_BYTES
-            if (allBytes.size <= headerLen) error("File is not a valid encrypted archive")
-            for (i in ENC_MAGIC.indices) {
-                if (allBytes[i] != ENC_MAGIC[i]) error("Unsupported encrypted file format")
-            }
-            val salt = allBytes.copyOfRange(ENC_MAGIC.size, ENC_MAGIC.size + ENC_SALT_BYTES)
-            val iv = allBytes.copyOfRange(ENC_MAGIC.size + ENC_SALT_BYTES, headerLen)
-            val ciphertext = allBytes.copyOfRange(headerLen, allBytes.size)
-            val key = deriveAesKey(passphrase, salt)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            val plaintext = cipher.doFinal(ciphertext)
-            FileOutputStream(target).use { fos ->
-                fos.write(plaintext)
-                fos.flush()
+            BufferedInputStream(FileInputStream(source), ENC_CHUNK_BYTES).use { input ->
+                val magic = ByteArray(ENC_MAGIC_V2.size)
+                if (readUpTo(input, magic, magic.size) < magic.size) {
+                    error("File is not a valid encrypted archive")
+                }
+                when {
+                    Arrays.equals(magic, ENC_MAGIC_V2) -> decryptStreamV2(input, target, passphrase)
+                    Arrays.equals(magic, ENC_MAGIC_V1) -> decryptLegacyV1(source, target, passphrase)
+                    else -> error("Unsupported encrypted file format")
+                }
             }
             FileOperationResult(1, 0, "Decrypted to ${target.name}", listOf(target.absolutePath))
         }.getOrElse {
@@ -1330,11 +1361,123 @@ object FileExplorerToolsEngine {
         }
     }
 
+    private fun decryptStreamV2(input: InputStream, target: File, passphrase: String) {
+        val salt = ByteArray(ENC_SALT_BYTES)
+        val baseIv = ByteArray(ENC_IV_BYTES)
+        val chunkSizeBytes = ByteArray(4)
+        if (readUpTo(input, salt, salt.size) < salt.size ||
+            readUpTo(input, baseIv, baseIv.size) < baseIv.size ||
+            readUpTo(input, chunkSizeBytes, 4) < 4
+        ) {
+            error("Truncated encrypted header")
+        }
+        val declaredChunkSize = ByteBuffer.wrap(chunkSizeBytes).int
+        if (declaredChunkSize <= 0 || declaredChunkSize > ENC_MAX_CHUNK_BYTES) {
+            error("Invalid encrypted chunk size")
+        }
+        val maxEncryptedChunk = declaredChunkSize + ENC_GCM_TAG_BYTES
+        val key = deriveAesKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val lenBuf = ByteArray(4)
+
+        BufferedOutputStream(FileOutputStream(target), ENC_CHUNK_BYTES).use { output ->
+            var chunkIndex = 0L
+            var sawFinal = false
+            while (true) {
+                val lenRead = readUpTo(input, lenBuf, 4)
+                if (lenRead == 0) break
+                if (lenRead < 4) error("Truncated encrypted chunk length")
+                val encLen = ByteBuffer.wrap(lenBuf).int
+                if (encLen < ENC_GCM_TAG_BYTES || encLen > maxEncryptedChunk) {
+                    error("Corrupted encrypted chunk length")
+                }
+                val encChunk = ByteArray(encLen)
+                if (readUpTo(input, encChunk, encLen) < encLen) {
+                    error("Truncated encrypted chunk payload")
+                }
+                // Peek 1 byte to know whether this chunk is the final chunk in the stream
+                input.mark(1)
+                val peek = input.read()
+                val isFinal = peek == -1
+                if (!isFinal) input.reset()
+
+                val chunkIv = deriveChunkIv(baseIv, chunkIndex)
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, chunkIv))
+                cipher.updateAAD(buildChunkAad(chunkIndex, isFinal))
+                val plain = cipher.doFinal(encChunk)
+                if (plain.isNotEmpty()) {
+                    output.write(plain)
+                }
+                chunkIndex++
+                if (isFinal) {
+                    sawFinal = true
+                    break
+                }
+            }
+            if (!sawFinal) error("Unexpected end of encrypted stream")
+            output.flush()
+        }
+    }
+
+    private fun decryptLegacyV1(source: File, target: File, passphrase: String) {
+        if (source.length() > ENC_MAX_LEGACY_V1_BYTES) {
+            error("Legacy encrypted file exceeds 64 MB in-memory limit")
+        }
+        val allBytes = source.readBytes()
+        val headerLen = ENC_MAGIC_V1.size + ENC_SALT_BYTES + ENC_IV_BYTES
+        if (allBytes.size <= headerLen) error("File is not a valid encrypted archive")
+        val salt = allBytes.copyOfRange(ENC_MAGIC_V1.size, ENC_MAGIC_V1.size + ENC_SALT_BYTES)
+        val iv = allBytes.copyOfRange(ENC_MAGIC_V1.size + ENC_SALT_BYTES, headerLen)
+        val ciphertext = allBytes.copyOfRange(headerLen, allBytes.size)
+        val key = deriveAesKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val plaintext = cipher.doFinal(ciphertext)
+        FileOutputStream(target).use { fos ->
+            fos.write(plaintext)
+            fos.flush()
+        }
+    }
+
+    private fun readUpTo(input: InputStream, dest: ByteArray, count: Int): Int {
+        var total = 0
+        while (total < count) {
+            val n = input.read(dest, total, count - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun deriveChunkIv(baseIv: ByteArray, chunkIndex: Long): ByteArray {
+        val iv = baseIv.copyOf()
+        for (i in 0 until 8) {
+            val shift = (7 - i) * 8
+            iv[4 + i] = (iv[4 + i].toInt() xor ((chunkIndex ushr shift).toInt() and 0xFF)).toByte()
+        }
+        return iv
+    }
+
+    private fun buildChunkAad(chunkIndex: Long, isFinal: Boolean): ByteArray =
+        ByteBuffer.allocate(ENC_MAGIC_V2.size + 8 + 1)
+            .put(ENC_MAGIC_V2)
+            .putLong(chunkIndex)
+            .put(if (isFinal) 1.toByte() else 0.toByte())
+            .array()
+
     private fun deriveAesKey(passphrase: String, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, ENC_PBKDF2_ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val keyBytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(keyBytes, "AES")
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val keyBytes = factory.generateSecret(spec).encoded
+            try {
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                Arrays.fill(keyBytes, 0.toByte())
+            }
+        } finally {
+            spec.clearPassword()
+        }
     }
 
 }

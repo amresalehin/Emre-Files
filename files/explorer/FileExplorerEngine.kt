@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import com.amresalehin.emrex.core.catalog.MediaItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,8 @@ object FileExplorerEngine {
     private const val MAX_SEARCH_RESULTS = Int.MAX_VALUE
     private const val MAX_SCANNER_AFFECTED_PATHS = 5_000
     private const val LARGE_FILE_THRESHOLD_BYTES = 50L * 1024L * 1024L // 50 MB
+    private const val MAX_ZIP_EXTRACT_BYTES = 4L * 1024L * 1024L * 1024L // 4 GB
+    private const val MAX_ZIP_EXTRACT_ENTRIES = 50_000
     private const val RECENT_WINDOW_MILLIS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SEARCH_INDEX_TTL_MS = 90_000L
     private const val SQLITE_INDEX_FRESHNESS_MS = 5L * 60L * 1000L // 5 minutes
@@ -1995,11 +1998,17 @@ object FileExplorerEngine {
         var extractedCount = 0
         val affected = mutableListOf(targetDir.absolutePath)
 
-        return runCatching {
+        return try {
+            var totalExtractedBytes = 0L
+            var totalEntries = 0
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     coroutineContext.ensureActive()
+                    totalEntries++
+                    if (totalEntries > MAX_ZIP_EXTRACT_ENTRIES) {
+                        throw SecurityException("Archive exceeds maximum entry limit ($MAX_ZIP_EXTRACT_ENTRIES)")
+                    }
                     val outFile = File(targetDir, entry.name)
                     val canonicalOut = outFile.canonicalPath
                     // Guard against Zip-Slip path traversal
@@ -2015,6 +2024,10 @@ object FileExplorerEngine {
                             var read = zis.read(buf)
                             while (read > 0) {
                                 coroutineContext.ensureActive()
+                                totalExtractedBytes += read
+                                if (totalExtractedBytes > MAX_ZIP_EXTRACT_BYTES) {
+                                    throw SecurityException("Archive exceeds maximum extraction size limit")
+                                }
                                 bos.write(buf, 0, read)
                                 read = zis.read(buf)
                             }
@@ -2036,10 +2049,13 @@ object FileExplorerEngine {
                 message = "Extracted to \"${targetDir.name}\" ($extractedCount files)",
                 affectedPaths = affected
             )
-        }.getOrElse {
-            // Clean up partially extracted targetDir on failure/Zip-Slip/cancellation
+        } catch (ce: CancellationException) {
             runCatching { targetDir.deleteRecursively() }
-            FileOperationResult(0, 1, "Extraction failed: ${it.message}")
+            throw ce
+        } catch (t: Throwable) {
+            // Clean up partially extracted targetDir on failure/Zip-Slip/zip-bomb
+            runCatching { targetDir.deleteRecursively() }
+            FileOperationResult(0, 1, "Extraction failed: ${t.message}")
         }
     }
 

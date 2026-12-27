@@ -46,6 +46,12 @@ import com.amresalehin.emrex.core.catalog.MediaItem
 import com.amresalehin.emrex.core.media.PlaybackSourceResolver
 import com.amresalehin.emrex.core.media.SharedLibVlcEngine
 import com.amresalehin.emrex.core.media.formatBytes
+import com.amresalehin.emrex.core.storage.OkHttpDownloader
+import com.amresalehin.emrex.files.rclone.RcloneServeManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import kotlinx.coroutines.delay
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
@@ -99,8 +105,45 @@ fun QuickMediaViewerScreen(
 
     BackHandler(onBack = onBack)
 
-    fun resolveShareUri(item: MediaItem): Uri? {
+    val scope = rememberCoroutineScope()
+    var isPreparingExternal by remember { mutableStateOf(false) }
+
+    suspend fun resolveShareUri(item: MediaItem): Uri? {
         val raw = item.uri
+        if (RcloneServeManager.isLocalStreamUri(raw)) {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val cacheDir = File(context.cacheDir, "rclone/open_cache").apply { mkdirs() }
+                    val safeName = item.name
+                        .substringAfterLast('/')
+                        .substringAfterLast('\\')
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .ifBlank { "shared_media" }
+                    val target = File(cacheDir, "${item.id}_$safeName")
+                    if (!target.exists() || target.length() == 0L) {
+                        val tmp = File(cacheDir, "${item.id}_${safeName}.part")
+                        try {
+                            val req = Request.Builder().url(raw).build()
+                            OkHttpDownloader.client.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                val body = resp.body ?: error("Empty response body")
+                                tmp.outputStream().use { out ->
+                                    body.byteStream().copyTo(out)
+                                }
+                            }
+                            if (!tmp.renameTo(target)) {
+                                tmp.copyTo(target, overwrite = true)
+                                tmp.delete()
+                            }
+                        } catch (t: Throwable) {
+                            runCatching { tmp.delete() }
+                            throw t
+                        }
+                    }
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+                }.getOrNull()
+            }
+        }
         if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("content://")) {
             return runCatching { Uri.parse(raw) }.getOrNull()
         }
@@ -249,19 +292,32 @@ fun QuickMediaViewerScreen(
 
                 Surface(
                     onClick = {
-                        val shareUri = resolveShareUri(currentItem)
-                        if (shareUri == null) {
-                            onShowMessage("Unable to share this file")
-                        } else {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = if (currentItem.isVideo) "video/*" else "image/*"
-                                putExtra(Intent.EXTRA_STREAM, shareUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!isPreparingExternal) {
+                            val itemToShare = currentItem
+                            scope.launch {
+                            isPreparingExternal = true
+                            try {
+                                if (RcloneServeManager.isLocalStreamUri(itemToShare.uri)) {
+                                    onShowMessage("Preparing file to share…")
+                                }
+                                val shareUri = resolveShareUri(itemToShare)
+                                if (shareUri == null) {
+                                    onShowMessage("Unable to share this file")
+                                } else {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = if (itemToShare.isVideo) "video/*" else "image/*"
+                                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(intent, "Share"))
+                                    }.onFailure {
+                                        onShowMessage("No app available to share")
+                                    }
+                                }
+                            } finally {
+                                isPreparingExternal = false
                             }
-                            runCatching {
-                                context.startActivity(Intent.createChooser(intent, "Share"))
-                            }.onFailure {
-                                onShowMessage("No app available to share")
                             }
                         }
                     },
@@ -282,18 +338,31 @@ fun QuickMediaViewerScreen(
 
                 Surface(
                     onClick = {
-                        val openUri = resolveShareUri(currentItem)
-                        if (openUri == null) {
-                            onShowMessage("Unable to open externally")
-                        } else {
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(openUri, if (currentItem.isVideo) "video/*" else "image/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!isPreparingExternal) {
+                            val itemToOpen = currentItem
+                            scope.launch {
+                            isPreparingExternal = true
+                            try {
+                                if (RcloneServeManager.isLocalStreamUri(itemToOpen.uri)) {
+                                    onShowMessage("Preparing file…")
+                                }
+                                val openUri = resolveShareUri(itemToOpen)
+                                if (openUri == null) {
+                                    onShowMessage("Unable to open externally")
+                                } else {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(openUri, if (itemToOpen.isVideo) "video/*" else "image/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        onShowMessage("No external viewer installed")
+                                    }
+                                }
+                            } finally {
+                                isPreparingExternal = false
                             }
-                            runCatching {
-                                context.startActivity(intent)
-                            }.onFailure {
-                                onShowMessage("No external viewer installed")
                             }
                         }
                     },

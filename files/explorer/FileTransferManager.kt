@@ -258,7 +258,8 @@ object FileTransferManager {
             return
         }
 
-        startForegroundService(appContext)
+        // Publish activeJob BEFORE starting the foreground service so FileTransferService
+        // never observes (activeJob == null && queuedCount == 0) on startup and stops itself.
         _state.update {
             it.copy(
                 activeJob = FileTransferProgress(
@@ -270,43 +271,46 @@ object FileTransferManager {
                 pendingConflict = null
             )
         }
+        startForegroundService(appContext)
 
         activeRunnerJob = scope.launch {
-            val result = try {
-                next.block(
-                    { progress ->
-                        _state.update {
-                            it.copy(activeJob = progress.copy(jobId = next.id))
-                        }
-                    },
-                    { conflictInfo ->
-                        val deferred = CompletableDeferred<ConflictDecision>()
-                        pendingConflictDeferred = deferred
-                        _state.update { it.copy(pendingConflict = conflictInfo) }
-                        try {
-                            deferred.await()
-                        } finally {
-                            if (pendingConflictDeferred === deferred) {
-                                pendingConflictDeferred = null
+            try {
+                val result = try {
+                    next.block(
+                        { progress ->
+                            _state.update {
+                                it.copy(activeJob = progress.copy(jobId = next.id))
                             }
-                            _state.update { it.copy(pendingConflict = null) }
+                        },
+                        { conflictInfo ->
+                            val deferred = CompletableDeferred<ConflictDecision>()
+                            pendingConflictDeferred = deferred
+                            _state.update { it.copy(pendingConflict = conflictInfo) }
+                            try {
+                                deferred.await()
+                            } finally {
+                                if (pendingConflictDeferred === deferred) {
+                                    pendingConflictDeferred = null
+                                }
+                                _state.update { it.copy(pendingConflict = null) }
+                            }
                         }
-                    }
-                )
-            } catch (_: CancellationException) {
-                FileOperationResult(0, 1, "${next.kind.label} cancelled")
-            } catch (t: Throwable) {
-                FileOperationResult(0, 1, "${next.kind.label} failed: ${t.message}")
-            }
+                    )
+                } catch (_: CancellationException) {
+                    FileOperationResult(0, 1, "${next.kind.label} cancelled")
+                } catch (t: Throwable) {
+                    FileOperationResult(0, 1, "${next.kind.label} failed: ${t.message}")
+                }
 
-            if (result.affectedPaths.isNotEmpty()) {
-                FileExplorerEngine.notifyMediaScanner(next.appContext, result.affectedPaths)
-            }
-            _state.update { it.copy(lastCompletedResult = result) }
-            next.onComplete?.invoke(result)
-
-            synchronized(lock) {
-                startNextLocked(next.appContext)
+                if (result.affectedPaths.isNotEmpty()) {
+                    runCatching { FileExplorerEngine.notifyMediaScanner(next.appContext, result.affectedPaths) }
+                }
+                _state.update { it.copy(lastCompletedResult = result) }
+                runCatching { next.onComplete?.invoke(result) }
+            } finally {
+                synchronized(lock) {
+                    startNextLocked(next.appContext)
+                }
             }
         }
     }

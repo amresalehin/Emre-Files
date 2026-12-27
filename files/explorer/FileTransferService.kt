@@ -30,14 +30,21 @@ class FileTransferService : Service() {
         super.onCreate()
         AppNotifications.ensureChannels(this)
         val initial = buildNotification(FileTransferManager.state.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                initial,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, initial)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    initial,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, initial)
+            }
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            stopSelf()
+            return
         }
 
         serviceScope.launch {
@@ -56,9 +63,17 @@ class FileTransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL_TRANSFER) {
             FileTransferManager.cancelActiveJob()
-            return START_NOT_STICKY
+        }
+        val state = FileTransferManager.state.value
+        if (state.activeJob == null && state.queuedCount == 0) {
+            stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        FileTransferManager.cancelActiveJob()
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
