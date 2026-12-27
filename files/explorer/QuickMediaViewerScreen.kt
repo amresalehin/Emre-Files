@@ -441,8 +441,19 @@ private fun QuickLibVlcVideoPage(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val vlcPlayer = remember(item.uri) {
-        val libVlc = SharedLibVlcEngine.get(context)
+    val libVlc = remember(context) { SharedLibVlcEngine.getOrNull(context) }
+    if (libVlc == null) {
+        LaunchedEffect(item.uri) {
+            onShowMessage("LibVLC unavailable on this device; using ExoPlayer")
+        }
+        QuickExoVideoPage(
+            item = item,
+            isActive = isActive,
+            onFallbackToLibVlc = {}
+        )
+        return
+    }
+    val vlcPlayer = remember(item.uri, libVlc) {
         VlcMediaPlayer(libVlc)
     }
 
@@ -452,7 +463,6 @@ private fun QuickLibVlcVideoPage(
     var speed by remember(item.uri) { mutableFloatStateOf(1.0f) }
 
     DisposableEffect(vlcPlayer, item.uri) {
-        val libVlc = SharedLibVlcEngine.get(context)
         val raw = item.uri
         val media = if (raw.startsWith("/")) {
             Media(libVlc, raw)

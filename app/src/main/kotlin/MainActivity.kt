@@ -64,7 +64,7 @@ class MainActivity : FragmentActivity() {
         if (hasFocus) applyMaximumRefreshRate()
     }
 
-    private fun applyMaximumRefreshRate() {
+    private fun applyMaximumRefreshRate() = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             window.setFrameRatePowerSavingsBalanced(false)
             window.setFrameRateBoostOnTouchEnabled(true)
@@ -74,7 +74,7 @@ class MainActivity : FragmentActivity() {
         } else {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay
-        } ?: return
+        } ?: return@runCatching
         val supportedModes = currentDisplay.supportedModes
         val currentMode = currentDisplay.mode
         val sameResolutionModes = supportedModes.filter { mode ->
@@ -82,9 +82,9 @@ class MainActivity : FragmentActivity() {
                 mode.physicalHeight == currentMode.physicalHeight
         }
         val candidateModes = sameResolutionModes.ifEmpty { supportedModes.toList() }
-        val maximumMode = candidateModes.maxByOrNull { it.refreshRate } ?: return
+        val maximumMode = candidateModes.maxByOrNull { it.refreshRate } ?: return@runCatching
         val params = window.attributes
-        if (params.preferredDisplayModeId == maximumMode.modeId) return
+        if (params.preferredDisplayModeId == maximumMode.modeId) return@runCatching
         params.preferredDisplayModeId = maximumMode.modeId
         window.attributes = params
     }

@@ -61,7 +61,6 @@ class EmreApplication : Application() {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     override fun onCreate() {
         super.onCreate()
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { SharedLibVlcEngine.warmUp(this@EmreApplication) }
         if (GanderRuntime.isIsolatedProcess()) return
 
         LaunchState.warm(this)
@@ -130,6 +129,7 @@ class EmreApplication : Application() {
                 delay(500L)
                 UiResponsivenessCoordinator.awaitUiIdle()
                 AppStorageCleanupManager.pruneWebViewCachesIfOverBudget(this@EmreApplication)
+                SharedLibVlcEngine.warmUp(this@EmreApplication)
                 GanderRuntime.warmUpWebView(this@EmreApplication)
                 AppStorageCleanupManager.pruneCrashOrphanedTempFiles(this@EmreApplication)
             }
