@@ -17,7 +17,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as rowItems
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -511,6 +516,139 @@ fun FilesFloatingTopBar(
     }
 }
 
+
+private fun resolveTabIcon(tab: FileExplorerTab): ImageVector = when (tab.activeCategory) {
+    FileCategory.IMAGES -> Icons.Outlined.Image
+    FileCategory.VIDEOS -> Icons.Outlined.Videocam
+    FileCategory.AUDIO -> Icons.Outlined.Audiotrack
+    FileCategory.DOCUMENTS -> Icons.Outlined.Description
+    FileCategory.ARCHIVES -> Icons.Outlined.Archive
+    FileCategory.APKS -> Icons.Outlined.Apps
+    FileCategory.LARGE_FILES -> Icons.Outlined.Storage
+    FileCategory.RECENT -> Icons.Outlined.Schedule
+    else -> if (tab.isOnLanding || tab.currentPath == tab.volumeRoot) {
+        Icons.Outlined.Storage
+    } else {
+        Icons.Outlined.Folder
+    }
+}
+
+@Composable
+fun FilesTabStrip(
+    tabs: List<FileExplorerTab>,
+    activeTabId: String,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val activeIndex = remember(tabs, activeTabId) {
+        tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
+    }
+
+    LaunchedEffect(activeIndex, tabs.size) {
+        if (tabs.isNotEmpty()) {
+            listState.animateScrollToItem(activeIndex.coerceIn(0, tabs.lastIndex))
+        }
+    }
+
+    LazyRow(
+        state = listState,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("files_tab_strip"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        rowItems(tabs, key = { it.id }) { tab ->
+            val isActive = tab.id == activeTabId
+            val containerColor = if (isActive) {
+                MaterialTheme.colorScheme.inverseSurface
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val contentColor = if (isActive) {
+                MaterialTheme.colorScheme.inverseOnSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = contentColor,
+                onClick = { onSelectTab(tab.id) },
+                modifier = Modifier
+                    .height(32.dp)
+                    .testTag("files_tab_strip_item_${tab.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        start = 10.dp,
+                        end = if (isActive) 6.dp else 12.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = resolveTabIcon(tab),
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = tab.displayTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 124.dp)
+                    )
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable { onCloseTab(tab.id) }
+                                .testTag("files_tab_strip_close_${tab.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close ${tab.displayTitle} tab",
+                                tint = contentColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "add_new_tab") {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                onClick = onNewTab,
+                modifier = Modifier
+                    .size(32.dp)
+                    .testTag("files_tab_strip_add")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "New tab",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilesTabSwitcherSheet(
@@ -582,21 +720,7 @@ fun FilesTabSwitcherSheet(
             ) {
                 items(tabs, key = { it.id }) { tab ->
                     val isActive = tab.id == activeTabId
-                    val tabIcon = when (tab.activeCategory) {
-                        FileCategory.IMAGES -> Icons.Default.Image
-                        FileCategory.VIDEOS -> Icons.Default.Videocam
-                        FileCategory.AUDIO -> Icons.Default.Audiotrack
-                        FileCategory.DOCUMENTS -> Icons.Default.Description
-                        FileCategory.ARCHIVES -> Icons.Outlined.Archive
-                        FileCategory.APKS -> Icons.Default.Apps
-                        FileCategory.LARGE_FILES -> Icons.Default.Storage
-                        FileCategory.RECENT -> Icons.Default.History
-                        else -> if (tab.isOnLanding || tab.currentPath == tab.volumeRoot) {
-                            Icons.Default.Storage
-                        } else {
-                            Icons.Outlined.Folder
-                        }
-                    }
+                    val tabIcon = resolveTabIcon(tab)
                     val tabSubtitle = when {
                         tab.activeCategory != null -> "Category"
                         tab.isOnLanding -> "Home"

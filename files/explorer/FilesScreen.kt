@@ -37,6 +37,8 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -178,6 +180,13 @@ fun FilesScreen(
     val activeTab = remember(tabs, activeTabId) {
         tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     }
+    val activeTabIndex = remember(tabs, activeTab.id) {
+        tabs.indexOfFirst { it.id == activeTab.id }.coerceAtLeast(0)
+    }
+    val tabPagerState = rememberPagerState(
+        initialPage = activeTabIndex,
+        pageCount = { tabs.size }
+    )
     val activeVolumeRoot = activeTab.volumeRoot
     val currentPath = activeTab.currentPath
     val activeCategory = activeTab.activeCategory
@@ -409,6 +418,43 @@ fun FilesScreen(
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var lastSelectedAnchorPath by remember { mutableStateOf<String?>(null) }
     var clipboard by remember { mutableStateOf<FileClipboard?>(null) }
+
+    // Solid Explorer-style bidirectional sync between tabs and HorizontalPager
+    val currentTabsState by rememberUpdatedState(tabs)
+    val currentActiveTabIdState by rememberUpdatedState(activeTabId)
+    var programmaticPagerTarget by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(activeTabIndex, tabs.size) {
+        val target = activeTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+        if (tabPagerState.currentPage != target) {
+            programmaticPagerTarget = target
+            try {
+                tabPagerState.animateScrollToPage(target)
+            } finally {
+                if (programmaticPagerTarget == target) {
+                    programmaticPagerTarget = null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(tabPagerState) {
+        snapshotFlow { tabPagerState.settledPage to tabPagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (settled, scrolling) ->
+                if (scrolling) return@collect
+                val pending = programmaticPagerTarget
+                if (pending != null) {
+                    if (settled == pending) programmaticPagerTarget = null
+                    return@collect
+                }
+                val targetTab = currentTabsState.getOrNull(settled) ?: return@collect
+                if (targetTab.id != currentActiveTabIdState) {
+                    activeTabId = targetTab.id
+                    selectedPaths = emptySet()
+                }
+            }
+    }
 
     // Background Transfer Engine state
     val transferState by FileTransferManager.state.collectAsState()
@@ -1020,10 +1066,13 @@ fun FilesScreen(
             showTabSwitcher = false
             return
         }
+        val closedIndex = tabs.indexOfFirst { it.id == id }.coerceAtLeast(0)
         val remaining = tabs.filterNot { it.id == id }
         tabs = remaining
         if (activeTabId == id) {
-            activeTabId = remaining.last().id
+            activeTabId = remaining.getOrElse(closedIndex.coerceAtMost(remaining.lastIndex)) {
+                remaining.last()
+            }.id
             selectedPaths = emptySet()
         }
     }
@@ -1201,6 +1250,23 @@ fun FilesScreen(
                 onNewTab = { openNewTab() },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
+
+            // Solid Explorer-style compact inline tab strip when 2+ tabs are open
+            if (tabs.size > 1 && !isSearchActive) {
+                FilesTabStrip(
+                    tabs = tabs,
+                    activeTabId = activeTab.id,
+                    onSelectTab = { id ->
+                        if (id != activeTabId) {
+                            activeTabId = id
+                            selectedPaths = emptySet()
+                        }
+                    },
+                    onCloseTab = { id -> closeTab(id) },
+                    onNewTab = { openNewTab() },
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
 
             // Permission fallback banner
             if (!hasAllFiles) {
@@ -1381,7 +1447,8 @@ fun FilesScreen(
             val nonLandingBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
             ObserveScrollBusy("files_scroll") {
-                landingListState.isScrollInProgress ||
+                tabPagerState.isScrollInProgress ||
+                    landingListState.isScrollInProgress ||
                     fileListState.isScrollInProgress ||
                     fileGridState.isScrollInProgress
             }
@@ -1461,6 +1528,27 @@ fun FilesScreen(
             }
 
             val pullRefreshState = rememberPullToRefreshState()
+            HorizontalPager(
+                state = tabPagerState,
+                key = { page -> tabs.getOrNull(page)?.id ?: page },
+                userScrollEnabled = tabs.size > 1 && !isSelectionMode && !isSearchActive,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("files_tab_pager")
+            ) { page ->
+                val pageTab = tabs.getOrNull(page)
+                if (pageTab != null && pageTab.id != activeTab.id) {
+                    TabSwipePreviewPane(
+                        tab = pageTab,
+                        globalShowHidden = globalShowHidden,
+                        globalSortOrder = globalSortOrder,
+                        folderOverrides = folderOverrides,
+                        initialRoot = initialRoot,
+                        bottomContentPadding = bottomContentPadding
+                    )
+                } else {
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = {
@@ -1475,7 +1563,7 @@ fun FilesScreen(
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
                 },
-                modifier = Modifier.weight(1f).fillMaxWidth()
+                modifier = Modifier.fillMaxSize()
             ) {
                 val emptyTitle = when {
                     isSearchActive -> "No matching files"
@@ -1758,6 +1846,8 @@ fun FilesScreen(
                             previewSections = fastScrollPreviewSections
                         )
                     }
+                }
+            }
                 }
             }
         }
@@ -3964,5 +4054,139 @@ private fun FilesEmptyState(title: String, subtitle: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun TabSwipePreviewPane(
+    tab: FileExplorerTab,
+    globalShowHidden: Boolean,
+    globalSortOrder: FileSortOrder,
+    folderOverrides: Map<String, FolderDisplayOverride>,
+    initialRoot: String,
+    bottomContentPadding: Dp
+) {
+    val overrideKey = when {
+        tab.activeCategory != null -> FilesPreferencesStore.categoryOverrideKey(tab.activeCategory)
+        !tab.isOnLanding -> tab.currentPath
+        else -> null
+    }
+    val override = overrideKey?.let { folderOverrides[it] }
+    val tabShowHidden = override?.showHidden ?: globalShowHidden
+    val tabSortOrder = override?.sortOrder ?: globalSortOrder
+
+    val cachedEntries = remember(tab, tabShowHidden, tabSortOrder, initialRoot) {
+        when {
+            tab.isOnLanding && tab.activeCategory == null -> null
+            tab.activeCategory != null -> {
+                val root = if (SafStorageBridge.isSafPath(tab.volumeRoot)) initialRoot else tab.volumeRoot
+                FileExplorerEngine.peekCachedCategory(root, tab.activeCategory, tabShowHidden, tabSortOrder)
+            }
+            !SafStorageBridge.isSafPath(tab.currentPath) -> {
+                FileExplorerEngine.peekCachedDirectory(tab.currentPath, tabShowHidden, tabSortOrder)
+            }
+            else -> null
+        }
+    }
+
+    if (!cachedEntries.isNullOrEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = false,
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 6.dp,
+                bottom = bottomContentPadding + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(cachedEntries.take(18), key = { "preview_${tab.id}_${it.path}" }) { entry ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (entry.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (entry.isDirectory) "Folder" else formatBytes(entry.sizeBytes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        val subtitle = when {
+            tab.activeCategory != null -> "Category"
+            tab.isOnLanding -> "Home"
+            tab.currentPath == tab.volumeRoot -> tab.volumeRoot
+            else -> tab.currentPath.removePrefix(tab.volumeRoot).trimStart('/').ifBlank { tab.currentPath }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (tab.isOnLanding) Icons.Outlined.Storage else Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = tab.displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }

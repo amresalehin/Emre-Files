@@ -37,8 +37,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import com.amresalehin.emrex.files.explorer.*
-import com.amresalehin.emrex.files.rclone.RcloneIcons
-import com.amresalehin.emrex.files.rclone.RcloneScreen
 import com.amresalehin.emrex.files.tools.FileToolsHubScreen
 import com.amresalehin.emrex.settings.SettingsScreen
 import kotlinx.coroutines.launch
@@ -49,7 +47,6 @@ private enum class RootTab(
     val testTag: String
 ) {
     FILES("Files", Icons.Outlined.Folder, "nav_tab_files"),
-    RCLONE("Rclone", RcloneIcons.RcloneLogo, "nav_tab_rclone"),
     TOOLS("Tools", Icons.Outlined.Build, "nav_tab_tools"),
     SETTINGS("Settings", Icons.Outlined.Settings, "nav_tab_settings")
 }
@@ -75,21 +72,17 @@ fun EmreApp(
     var activeFileViewer by remember { mutableStateOf<FileViewerRequest?>(null) }
     var activeMediaViewer by remember { mutableStateOf<QuickMediaViewerRequest?>(null) }
 
-    // Keep tabs warm once visited so switching between Files, Rclone, Tools, and Settings is instant.
-    var visitedRclone by remember { mutableStateOf(false) }
+    // Keep tabs warm once visited so switching between Files, Tools, and Settings is instant.
     var visitedTools by remember { mutableStateOf(false) }
     var visitedSettings by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab) {
         when (activeTab) {
-            RootTab.RCLONE -> visitedRclone = true
             RootTab.TOOLS -> visitedTools = true
             RootTab.SETTINGS -> visitedSettings = true
             RootTab.FILES -> Unit
         }
     }
-
-    val primaryStorageRoot = remember { FileExplorerEngine.primaryStorageRootPath() }
 
     val showMessage: (String) -> Unit = remember(scope, snackbarHostState) {
         { msg ->
@@ -108,7 +101,6 @@ fun EmreApp(
     val hasTopOverlay = activeFileViewer != null || activeMediaViewer != null
     val showBottomBar = !hasTopOverlay && when (activeTab) {
         RootTab.FILES -> filesWantsNavVisible
-        RootTab.RCLONE -> true
         RootTab.TOOLS -> !toolsInSubScreen
         RootTab.SETTINGS -> !settingsInSubScreen
     }
@@ -146,30 +138,7 @@ fun EmreApp(
             )
         }
 
-        // 2. Rclone Cloud Remotes
-        if (visitedRclone) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .rootTabVisibility(isActive = activeTab == RootTab.RCLONE)
-                    .padding(bottom = if (showBottomBar && activeTab == RootTab.RCLONE) bottomBarHeight else 0.dp)
-            ) {
-                RcloneScreen(
-                    localStorageRoot = primaryStorageRoot,
-                    isVisible = activeTab == RootTab.RCLONE && !hasTopOverlay,
-                    onOpenMediaInViewer = { item, list ->
-                        activeMediaViewer = QuickMediaViewerRequest(initialItem = item, items = list)
-                    },
-                    onOpenFileInViewer = { entry, mode ->
-                        activeFileViewer = FileViewerRequest(entry = entry, mode = mode)
-                    },
-                    onMessage = showMessage,
-                    onBack = { activeTab = RootTab.FILES }
-                )
-            }
-        }
-
-        // 3. File Tools Hub
+        // 2. File Tools Hub
         if (visitedTools) {
             Box(
                 modifier = Modifier
@@ -196,7 +165,7 @@ fun EmreApp(
             }
         }
 
-        // 4. Settings
+        // 3. Settings
         if (visitedSettings) {
             Box(
                 modifier = Modifier
