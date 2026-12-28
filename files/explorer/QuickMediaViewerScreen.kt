@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -35,6 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -55,7 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import kotlinx.coroutines.delay
+import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
@@ -206,7 +208,14 @@ fun QuickMediaViewerScreen(
             }
 
             if (item.isVideo) {
-                if (pageEngine == VideoPlaybackEngine.LIBVLC) {
+                if (!isCurrentPage) {
+                    // Avoid competing off-screen SurfaceViews and MediaCodec decoders during swipes.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                    )
+                } else if (pageEngine == VideoPlaybackEngine.LIBVLC) {
                     QuickLibVlcVideoPage(
                         item = item,
                         isActive = isCurrentPage,
@@ -322,29 +331,29 @@ fun QuickMediaViewerScreen(
                         if (!isPreparingExternal) {
                             val itemToShare = currentItem
                             scope.launch {
-                            isPreparingExternal = true
-                            try {
-                                if (RcloneServeManager.isLocalStreamUri(itemToShare.uri)) {
-                                    onShowMessage("Preparing file to share…")
-                                }
-                                val shareUri = resolveShareUri(itemToShare)
-                                if (shareUri == null) {
-                                    onShowMessage("Unable to share this file")
-                                } else {
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = if (itemToShare.isVideo) "video/*" else "image/*"
-                                        putExtra(Intent.EXTRA_STREAM, shareUri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                isPreparingExternal = true
+                                try {
+                                    if (RcloneServeManager.isLocalStreamUri(itemToShare.uri)) {
+                                        onShowMessage("Preparing file to share…")
                                     }
-                                    runCatching {
-                                        context.startActivity(Intent.createChooser(intent, "Share"))
-                                    }.onFailure {
-                                        onShowMessage("No app available to share")
+                                    val shareUri = resolveShareUri(itemToShare)
+                                    if (shareUri == null) {
+                                        onShowMessage("Unable to share this file")
+                                    } else {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = if (itemToShare.isVideo) "video/*" else "image/*"
+                                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(intent, "Share"))
+                                        }.onFailure {
+                                            onShowMessage("No app available to share")
+                                        }
                                     }
+                                } finally {
+                                    isPreparingExternal = false
                                 }
-                            } finally {
-                                isPreparingExternal = false
-                            }
                             }
                         }
                     },
@@ -368,28 +377,28 @@ fun QuickMediaViewerScreen(
                         if (!isPreparingExternal) {
                             val itemToOpen = currentItem
                             scope.launch {
-                            isPreparingExternal = true
-                            try {
-                                if (RcloneServeManager.isLocalStreamUri(itemToOpen.uri)) {
-                                    onShowMessage("Preparing file…")
-                                }
-                                val openUri = resolveShareUri(itemToOpen)
-                                if (openUri == null) {
-                                    onShowMessage("Unable to open externally")
-                                } else {
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(openUri, if (itemToOpen.isVideo) "video/*" else "image/*")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                isPreparingExternal = true
+                                try {
+                                    if (RcloneServeManager.isLocalStreamUri(itemToOpen.uri)) {
+                                        onShowMessage("Preparing file…")
                                     }
-                                    runCatching {
-                                        context.startActivity(intent)
-                                    }.onFailure {
-                                        onShowMessage("No external viewer installed")
+                                    val openUri = resolveShareUri(itemToOpen)
+                                    if (openUri == null) {
+                                        onShowMessage("Unable to open externally")
+                                    } else {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(openUri, if (itemToOpen.isVideo) "video/*" else "image/*")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching {
+                                            context.startActivity(intent)
+                                        }.onFailure {
+                                            onShowMessage("No external viewer installed")
+                                        }
                                     }
+                                } finally {
+                                    isPreparingExternal = false
                                 }
-                            } finally {
-                                isPreparingExternal = false
-                            }
                             }
                         }
                     },
@@ -553,8 +562,37 @@ private fun QuickLibVlcVideoPage(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val libVlc = remember(context) { SharedLibVlcEngine.getOrNull(context) }
-    if (libVlc == null) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Load LibVLC off the main thread on cold init so the UI never freezes.
+    var libVlc by remember { mutableStateOf<LibVLC?>(SharedLibVlcEngine.peekOrNull()) }
+    var libVlcChecked by remember { mutableStateOf(libVlc != null) }
+
+    LaunchedEffect(context) {
+        if (libVlc == null) {
+            libVlc = SharedLibVlcEngine.getOrNullAsync(context)
+            libVlcChecked = true
+        }
+    }
+
+    if (!libVlcChecked) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        return
+    }
+
+    val activeLibVlc = libVlc
+    if (activeLibVlc == null) {
         LaunchedEffect(item.uri) {
             onShowMessage("LibVLC unavailable on this device; using ExoPlayer")
         }
@@ -565,72 +603,183 @@ private fun QuickLibVlcVideoPage(
         )
         return
     }
-    val vlcPlayer = remember(item.uri, libVlc) {
-        VlcMediaPlayer(libVlc)
+
+    val vlcPlayer = remember(item.uri, activeLibVlc) {
+        VlcMediaPlayer(activeLibVlc)
     }
 
     var isPlaying by remember(item.uri) { mutableStateOf(false) }
+    var isBuffering by remember(item.uri) { mutableStateOf(true) }
+    var hasEnded by remember(item.uri) { mutableStateOf(false) }
     var positionMs by remember(item.uri) { mutableLongStateOf(0L) }
     var durationMs by remember(item.uri) { mutableLongStateOf(0L) }
     var speed by remember(item.uri) { mutableFloatStateOf(1.0f) }
+    var isScrubbing by remember(item.uri) { mutableStateOf(false) }
+    var scrubFraction by remember(item.uri) { mutableFloatStateOf(0f) }
+    var mediaReady by remember(item.uri) { mutableStateOf(false) }
+    var viewsAttached by remember(item.uri) { mutableStateOf(false) }
 
+    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
+
+    // Bind native LibVLC push events instead of main-thread JNI polling, and release off-main-thread.
     DisposableEffect(vlcPlayer, item.uri) {
         val raw = item.uri
-        val media = if (raw.startsWith("/")) {
-            Media(libVlc, raw)
-        } else if (raw.startsWith("file://")) {
-            Media(libVlc, Uri.parse(raw).path ?: raw)
-        } else {
-            Media(libVlc, Uri.parse(raw))
+        val isLocalFile = PlaybackSourceResolver.isLocalMediaUri(raw) &&
+            !RcloneServeManager.isLocalStreamUri(raw)
+        val media = when {
+            raw.startsWith("/") -> Media(activeLibVlc, raw)
+            raw.startsWith("file://") -> Media(activeLibVlc, Uri.parse(raw).path ?: raw)
+            else -> Media(activeLibVlc, Uri.parse(raw))
         }
-        val cachingMs = if (PlaybackSourceResolver.isLocalMediaUri(raw)) {
+        val cachingMs = if (isLocalFile) {
             SharedLibVlcEngine.LOCAL_FILE_CACHING_MS
         } else {
             SharedLibVlcEngine.NETWORK_CACHING_MS
         }
         media.setHWDecoderEnabled(true, false)
-        media.addOption(":network-caching=$cachingMs")
+        media.addOption(":codec=mediacodec_ndk,mediacodec_jni,all")
+        media.addOption(":avcodec-fast")
+        media.addOption(":drop-late-frames")
+        media.addOption(":skip-frames")
+        media.addOption(":input-fast-seek")
+        media.addOption(":clock-jitter=0")
+        media.addOption(":clock-synchro=0")
         media.addOption(":file-caching=${SharedLibVlcEngine.LOCAL_FILE_CACHING_MS}")
+        media.addOption(":network-caching=$cachingMs")
+
+        vlcPlayer.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.Opening -> {
+                    isBuffering = true
+                    hasEnded = false
+                }
+                VlcMediaPlayer.Event.Buffering -> {
+                    isBuffering = event.buffering < 100f
+                }
+                VlcMediaPlayer.Event.Playing -> {
+                    isPlaying = true
+                    isBuffering = false
+                    hasEnded = false
+                    val len = runCatching { vlcPlayer.length }.getOrDefault(-1L)
+                    if (len > 0L) durationMs = len
+                }
+                VlcMediaPlayer.Event.Paused -> {
+                    isPlaying = false
+                }
+                VlcMediaPlayer.Event.Stopped -> {
+                    isPlaying = false
+                    isBuffering = false
+                }
+                VlcMediaPlayer.Event.EndReached -> {
+                    isPlaying = false
+                    isBuffering = false
+                    hasEnded = true
+                    if (durationMs > 0L) positionMs = durationMs
+                }
+                VlcMediaPlayer.Event.EncounteredError -> {
+                    isPlaying = false
+                    isBuffering = false
+                    onShowMessage("LibVLC playback error")
+                }
+                VlcMediaPlayer.Event.TimeChanged -> {
+                    if (!currentIsScrubbing) {
+                        positionMs = event.timeChanged.coerceAtLeast(0L)
+                    }
+                    if (isBuffering) isBuffering = false
+                }
+                VlcMediaPlayer.Event.LengthChanged -> {
+                    val len = event.lengthChanged
+                    if (len > 0L) durationMs = len
+                }
+            }
+        }
+
         vlcPlayer.media = media
         media.release()
+        mediaReady = true
 
         onDispose {
-            runCatching { vlcPlayer.stop() }
+            mediaReady = false
+            viewsAttached = false
+            runCatching { vlcPlayer.setEventListener(null) }
             runCatching { vlcPlayer.detachViews() }
-            runCatching { vlcPlayer.release() }
+            SharedLibVlcEngine.releasePlayerAsync(vlcPlayer)
         }
     }
 
-    LaunchedEffect(vlcPlayer, isActive) {
-        if (isActive) {
+    // Pause cleanly when the app goes into the background.
+    DisposableEffect(lifecycleOwner, vlcPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                runCatching {
+                    if (vlcPlayer.isPlaying) {
+                        vlcPlayer.pause()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Start playback only after BOTH the surface is attached and media is bound,
+    // ensuring MediaCodec zero-copy hardware decoding initializes on the first try.
+    LaunchedEffect(vlcPlayer, isActive, mediaReady, viewsAttached) {
+        if (isActive && mediaReady && viewsAttached) {
             runCatching { vlcPlayer.play() }
-        } else {
+        } else if (!isActive) {
             runCatching { if (vlcPlayer.isPlaying) vlcPlayer.pause() }
         }
     }
 
-    LaunchedEffect(vlcPlayer, isActive) {
-        while (isActive) {
-            isPlaying = runCatching { vlcPlayer.isPlaying }.getOrDefault(false)
-            positionMs = runCatching { vlcPlayer.time.coerceAtLeast(0L) }.getOrDefault(0L)
-            durationMs = runCatching { vlcPlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
-            delay(250L)
-        }
+    fun seekByDelta(deltaMs: Long) {
+        val total = durationMs
+        if (total <= 0L) return
+        val target = (positionMs + deltaMs).coerceIn(0L, total)
+        positionMs = target
+        runCatching { vlcPlayer.time = target }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(onClick = onToggleChrome)
+            .pointerInput(item.uri, durationMs) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = { offset ->
+                        if (durationMs > 0L) {
+                            val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                            seekByDelta(delta)
+                            onShowMessage(if (delta < 0L) "-10s" else "+10s")
+                        }
+                    }
+                )
+            }
     ) {
         AndroidView(
             factory = { ctx ->
                 VLCVideoLayout(ctx).also { layout ->
+                    layout.keepScreenOn = true
                     vlcPlayer.attachViews(layout, null, true, false)
+                    vlcPlayer.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                    viewsAttached = true
                 }
+            },
+            update = { layout ->
+                layout.keepScreenOn = isPlaying
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(34.dp)
+            )
+        }
 
         if (showChrome) {
             Surface(
@@ -648,15 +797,38 @@ private fun QuickLibVlcVideoPage(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                    val liveFraction = if (durationMs > 0L) {
+                        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val sliderValue = if (isScrubbing) scrubFraction else liveFraction
+                    val displayedPositionMs = if (isScrubbing && durationMs > 0L) {
+                        (scrubFraction * durationMs).toLong()
+                    } else {
+                        positionMs
+                    }
+
                     Slider(
-                        value = fraction,
+                        value = sliderValue,
                         onValueChange = { target ->
+                            isScrubbing = true
+                            scrubFraction = target.coerceIn(0f, 1f)
+                        },
+                        onValueChangeFinished = {
                             if (durationMs > 0L) {
-                                val nextMs = (target * durationMs).toLong()
+                                val nextMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
                                 positionMs = nextMs
-                                runCatching { vlcPlayer.time = nextMs }
+                                runCatching {
+                                    if (hasEnded) {
+                                        vlcPlayer.stop()
+                                        vlcPlayer.play()
+                                        hasEnded = false
+                                    }
+                                    vlcPlayer.time = nextMs
+                                }
                             }
+                            isScrubbing = false
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
@@ -678,7 +850,12 @@ private fun QuickLibVlcVideoPage(
                             Surface(
                                 onClick = {
                                     runCatching {
-                                        if (vlcPlayer.isPlaying) {
+                                        if (hasEnded) {
+                                            hasEnded = false
+                                            positionMs = 0L
+                                            vlcPlayer.stop()
+                                            vlcPlayer.play()
+                                        } else if (vlcPlayer.isPlaying) {
                                             vlcPlayer.pause()
                                             isPlaying = false
                                         } else {
@@ -702,7 +879,7 @@ private fun QuickLibVlcVideoPage(
                             }
 
                             Text(
-                                text = "${formatVlcTime(positionMs)} / ${formatVlcTime(durationMs)}",
+                                text = "${formatVlcTime(displayedPositionMs)} / ${formatVlcTime(durationMs)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
