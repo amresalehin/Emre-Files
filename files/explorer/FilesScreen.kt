@@ -2938,7 +2938,7 @@ private fun FileItemOptionsMenu(
             text = { Text("Open") },
             leadingIcon = {
                 Icon(
-                    if (entry.isDirectory) Icons.Default.FolderOpen else Icons.Outlined.Visibility,
+                    if (entry.isDirectory) Icons.Default.FolderOpen else Icons.Filled.Visibility,
                     contentDescription = null
                 )
             },
